@@ -1,11 +1,13 @@
 "use client";
 
+import type { Role } from "@/core/roles";
 import EnhancedScanView, { type Field, type Photo } from "./scan/EnhancedScanView";
 
 export type { Field, Photo };
 
 export default function ScanView(props: {
   scanId: string;
+  role?: Role;
   initialTitle?: string | null;
   initialStatus: string;
   initialFields: Field[];

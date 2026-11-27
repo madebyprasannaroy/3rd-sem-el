@@ -12,10 +12,24 @@ import {
   Save,
   Image as ImageIcon,
   Upload,
+  MessageSquare,
+  Globe2,
+  Printer,
 } from "lucide-react";
+import type { Role } from "@/core/roles";
+import { getRoleViewConfig, projectScanFieldsForRole } from "@/core/roleView";
 import PlainLanguageNutrition from "@/components/dashboard/PlainLanguageNutrition";
+import CustomerChatDrawer from "@/components/dashboard/CustomerChatDrawer";
+import InternationalComparison from "@/components/dashboard/InternationalComparison";
 import AntiCounterfeitShield from "./AntiCounterfeitShield";
-import type { CounterfeitAssessment } from "@/core/antiCounterfeit";
+import LegalMetrologyPanel from "./LegalMetrologyPanel";
+import {
+  evaluateAntiCounterfeit,
+  DEFAULT_MASTER_TEMPLATES,
+  type CounterfeitAssessment,
+} from "@/core/antiCounterfeit";
+import { runLegalMetrologyChecks, type LegalMetrologyReport } from "@/core/rules/legalMetrologyOffline";
+import { getOfflineInspection, updateOfflineInspection } from "@/lib/offline/offlineInspectionStore";
 
 export interface Field {
   id: string;
@@ -35,6 +49,7 @@ export interface Photo {
 
 interface EnhancedScanViewProps {
   scanId: string;
+  role?: Role;
   initialTitle?: string | null;
   initialStatus: string;
   initialFields: Field[];
@@ -45,6 +60,7 @@ interface EnhancedScanViewProps {
 
 export default function EnhancedScanView({
   scanId,
+  role = "customer",
   initialTitle,
   initialStatus,
   initialFields,
@@ -52,6 +68,7 @@ export default function EnhancedScanView({
   canEdit,
   initialScanType,
 }: EnhancedScanViewProps) {
+  const viewConfig = getRoleViewConfig(role);
   const [scanType, setScanType] = useState<string>(initialScanType || "product");
   const [title, setTitle] = useState(initialTitle || "New Package Scan");
   const [status, setStatus] = useState(initialStatus);
@@ -65,6 +82,12 @@ export default function EnhancedScanView({
   const [activeTabMobile, setActiveTabMobile] = useState<"fields" | "canvas">("fields");
   const [hydrated, setHydrated] = useState(false);
   const [antiCounterfeit, setAntiCounterfeit] = useState<CounterfeitAssessment | null>(null);
+  const [legalMetrologyReport, setLegalMetrologyReport] = useState<LegalMetrologyReport | null>(null);
+  const [extractionSource, setExtractionSource] = useState<string>("online_gemini");
+  const [rawOcrText, setRawOcrText] = useState<string | null>(null);
+  const [showRawOcr, setShowRawOcr] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
 
   // Hydrate from localStorage for instant client-side extractions
   useEffect(() => {
@@ -85,6 +108,17 @@ export default function EnhancedScanView({
           setAntiCounterfeit(parsed.anti_counterfeit);
         } else if (parsed.extraction?.anti_counterfeit) {
           setAntiCounterfeit(parsed.extraction.anti_counterfeit);
+        }
+        if (parsed.legal_metrology_report) {
+          setLegalMetrologyReport(parsed.legal_metrology_report);
+        }
+        if (parsed.raw_ocr_text) {
+          setRawOcrText(parsed.raw_ocr_text);
+        }
+        if (parsed.extraction_source) {
+          setExtractionSource(parsed.extraction_source);
+        } else if (parsed.offline) {
+          setExtractionSource("offline_tesseract");
         }
         if (parsed.photos && Array.isArray(parsed.photos) && parsed.photos.length > 0) {
           const loadedPhotos: Photo[] = parsed.photos.map((p: any, idx: number) => ({
@@ -133,22 +167,81 @@ export default function EnhancedScanView({
     } finally {
       setHydrated(true);
     }
+
+    // Fallback hydration from IndexedDB offline store (survives localStorage pruning)
+    getOfflineInspection(scanId)
+      .then((rec) => {
+        if (!rec) return;
+        if (rec.rawOcrText) setRawOcrText((prev) => prev || rec.rawOcrText || null);
+        if (rec.extractionSource === "offline_tesseract") {
+          setExtractionSource("offline_tesseract");
+        }
+        if (rec.legalMetrologyReport) {
+          setLegalMetrologyReport((prev) => prev || rec.legalMetrologyReport || null);
+        }
+        setFields((prev) => {
+          if (prev.length > 0) return prev;
+          return rec.fields.map((f, idx) => ({
+            id: `idb-f-${idx + 1}`,
+            key: f.key,
+            value: f.correctedValue ?? f.value,
+            unit: f.unit || null,
+            confidence: f.confidence,
+            status: f.status,
+          }));
+        });
+      })
+      .catch(() => {});
   }, [scanId]);
 
-  // Load anti-counterfeit from Supabase API if not available in localStorage
+  // Load anti-counterfeit from Supabase API (with local fallback using extracted fields)
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || !viewConfig.showAntiCounterfeit) return;
     if (!antiCounterfeit) {
+      const computeLocalFallback = () => {
+        if (fields.length === 0) return;
+        const localAssessment = evaluateAntiCounterfeit(
+          fields.map((f) => ({ key: f.key, value: f.value })),
+          {},
+          DEFAULT_MASTER_TEMPLATES
+        );
+        setAntiCounterfeit(localAssessment);
+      };
+
+      if (extractionSource === "offline_tesseract") {
+        computeLocalFallback();
+        return;
+      }
+
       fetch(`/api/scans/${scanId}/anti-counterfeit`)
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
           if (data?.ok && data.assessment) {
             setAntiCounterfeit(data.assessment);
+          } else {
+            computeLocalFallback();
           }
         })
-        .catch((e) => console.warn("Anti-counterfeit fetch note:", e));
+        .catch(() => computeLocalFallback());
     }
-  }, [hydrated, scanId, antiCounterfeit]);
+  }, [hydrated, scanId, antiCounterfeit, viewConfig.showAntiCounterfeit, extractionSource, fields]);
+
+  // Auto-run Legal Metrology checks on extracted fields only for verification/checklist roles
+  useEffect(() => {
+    if (!hydrated || fields.length === 0 || !viewConfig.showOfflineMetrologyPanel) return;
+    if (legalMetrologyReport) return;
+
+    const report = runLegalMetrologyChecks(
+      fields.map((f) => ({
+        key: f.key,
+        value: f.value,
+        unit: f.unit,
+        confidence: f.confidence ?? undefined,
+        status: f.status,
+      }))
+    );
+    setLegalMetrologyReport(report);
+  }, [hydrated, fields, legalMetrologyReport, viewConfig.showOfflineMetrologyPanel]);
 
   // Handler to re-evaluate anti-counterfeit assessment with simulated geo-location / barcodes
   async function handleRefreshAntiCounterfeit(context?: { city?: string; barcode?: string; batchNumber?: string }) {
@@ -236,13 +329,61 @@ export default function EnhancedScanView({
     };
   }, [scanId]);
 
-  // Sends corrected value to backend PATCH /api/scans/:id/fields/:fid
+  // Sends corrected value to backend PATCH /api/scans/:id/fields/:fid (with local/IndexedDB fallback)
   async function saveField(f: Field, newValue: string) {
     if (newValue === f.value) {
       setEditingFieldId(null);
       return;
     }
     setSaveMessage("Saving correction…");
+
+    const updatedFields = fields.map((item) =>
+      item.id === f.id ? { ...item, value: newValue, status: "ok", confidence: 1 } : item
+    );
+
+    const recomputeLocalAndPersist = async () => {
+      const updatedReport = runLegalMetrologyChecks(
+        updatedFields.map((item) => ({
+          key: item.key,
+          value: item.value,
+          unit: item.unit,
+          confidence: item.confidence ?? undefined,
+          status: item.status,
+        }))
+      );
+      setLegalMetrologyReport(updatedReport);
+
+      try {
+        const saved = localStorage.getItem(`labellens_scan_${scanId}`);
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (parsed.extraction?.fields) {
+            parsed.extraction.fields = parsed.extraction.fields.map((item: any) =>
+              item.key === f.key ? { ...item, value: newValue, status: "ok", confidence: 1 } : item
+            );
+          }
+          parsed.legal_metrology_report = updatedReport;
+          localStorage.setItem(`labellens_scan_${scanId}`, JSON.stringify(parsed));
+        }
+      } catch {}
+
+      try {
+        await updateOfflineInspection(scanId, {
+          fields: updatedFields.map((item) => ({
+            key: item.key,
+            value: item.value,
+            unit: item.unit,
+            confidence: item.confidence ?? 1,
+            status: item.status,
+            panel_source: "unknown",
+            correctedValue: item.id === f.id ? newValue : undefined,
+            reviewed: true,
+          })),
+          legalMetrologyReport: updatedReport,
+        });
+      } catch {}
+    };
+
     try {
       const res = await fetch(`/api/scans/${scanId}/fields/${f.id}`, {
         method: "PATCH",
@@ -254,13 +395,15 @@ export default function EnhancedScanView({
         throw new Error("Failed to save field value");
       }
 
-      setFields((cur) => cur.map((item) => (item.id === f.id ? { ...item, value: newValue, status: "ok" } : item)));
+      setFields(updatedFields);
+      await recomputeLocalAndPersist();
       setSaveMessage(`✓ Corrected ${f.key} (Audited)`);
       setTimeout(() => setSaveMessage(null), 3000);
     } catch {
-      // In offline / client mode, update local state
-      setFields((cur) => cur.map((item) => (item.id === f.id ? { ...item, value: newValue, status: "ok" } : item)));
-      setSaveMessage(`✓ Updated ${f.key}`);
+      // In offline / client mode, update local state, IndexedDB, and re-run rules
+      setFields(updatedFields);
+      await recomputeLocalAndPersist();
+      setSaveMessage(`✓ Updated ${f.key} (Saved Locally)`);
       setTimeout(() => setSaveMessage(null), 3000);
     } finally {
       setEditingFieldId(null);
@@ -291,42 +434,124 @@ export default function EnhancedScanView({
     );
   }
 
-  // Active photo
+  // Active photo & role-projected fields
   const currentPhoto = photosList[activePanelIndex] || photosList[0];
+  const visibleFields = projectScanFieldsForRole(fields, role);
 
-  // Helper values for nutrition - only dynamic checks, no hardcoded numbers
+  // Consumer-only nutrition metrics (never rendered for inspectors/manufacturers)
   const sugarField = fields.find((f) => f.key.includes("sugar"))?.value;
   const sodiumField = fields.find((f) => f.key.includes("sodium"))?.value;
+  const satFatField = fields.find((f) => f.key.includes("saturated_fat"))?.value;
+  const transFatField = fields.find((f) => f.key.includes("trans_fat"))?.value;
+  const ingredientsVal = fields.find((f) => f.key === "ingredients")?.value;
+  const allergensVal = fields.find((f) => f.key === "allergens")?.value;
   const sugarVal = sugarField ? parseFloat(sugarField) : null;
   const sodiumVal = sodiumField ? parseFloat(sodiumField) : null;
+  const satFatVal = satFatField ? parseFloat(satFatField) : null;
+  const transFatVal = transFatField ? parseFloat(transFatField) : null;
 
   return (
     <div className="space-y-6">
-      {/* Dynamic Scan Title Banner */}
+      {/* Role-Scoped Title Banner */}
       <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <span className="text-[11px] font-bold uppercase tracking-wider text-brand-700 flex items-center gap-1">
             <Sparkles className="w-3.5 h-3.5" />
-            Verified Extraction Dossier
+            {viewConfig.portalName} • {viewConfig.portalSubtitle}
           </span>
           <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 mt-0.5">
             {title}
           </h1>
         </div>
-        <div className="text-xs text-slate-500">
-          Ownership:{" "}
-          <span className="font-semibold text-slate-800">
-            {canEdit ? "You (Owner / Editor)" : "Inspector (Auditor)"}
-          </span>
+        <div className="flex flex-wrap items-center gap-2">
+          {viewConfig.showConsumerChat && (
+            <button
+              type="button"
+              onClick={() => setChatOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold"
+            >
+              <MessageSquare className="w-3.5 h-3.5 text-brand-700" />
+              <span>Ask Assistant</span>
+            </button>
+          )}
+          {viewConfig.showInternationalComparison && (
+            <button
+              type="button"
+              onClick={() => setCompareOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold"
+            >
+              <Globe2 className="w-3.5 h-3.5 text-blue-600" />
+              <span>Compare UK/EU</span>
+            </button>
+          )}
+          {viewConfig.showReportExport && (
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>Export Preliminary Report</span>
+            </button>
+          )}
+          <div className="text-xs text-slate-500 pl-2">
+            Role:{" "}
+            <span className="font-semibold text-slate-800 capitalize">
+              {role === "customer" ? "Consumer" : role}
+            </span>
+          </div>
         </div>
       </div>
 
-      {/* Anti-Counterfeit & Fake Product Detection Shield */}
-      <AntiCounterfeitShield
-        assessment={antiCounterfeit}
-        scanId={scanId}
-        onRefresh={handleRefreshAntiCounterfeit}
-      />
+      {/* Inspector Only: Anti-Counterfeit & Fake Product Detection Shield */}
+      {viewConfig.showAntiCounterfeit && (
+        <AntiCounterfeitShield
+          assessment={antiCounterfeit}
+          scanId={scanId}
+          onRefresh={handleRefreshAntiCounterfeit}
+        />
+      )}
+
+      {/* Inspector & Manufacturer Only: Offline Extraction Source & Raw OCR Transcript */}
+      {viewConfig.showRawOcrEvidence && extractionSource === "offline_tesseract" && (
+        <div className="rounded-xl border border-amber-200 bg-gradient-to-r from-amber-50 to-orange-50 p-4 space-y-3 shadow-sm">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-8 h-8 rounded-lg bg-amber-100 border border-amber-200 flex items-center justify-center shrink-0">
+                <span className="text-lg">📡</span>
+              </div>
+              <div>
+                <span className="text-xs font-bold text-amber-900">
+                  Auto-Offline Extraction — Local Tesseract OCR & Encoded Rules
+                </span>
+                <p className="text-[11px] text-amber-700 mt-0.5">
+                  Processed locally using Tesseract.js OCR and deterministic Legal Metrology rules.
+                  Low-confidence or missing fields are flagged for manual review and auto-sync when online.
+                </p>
+              </div>
+            </div>
+            {rawOcrText && (
+              <button
+                type="button"
+                onClick={() => setShowRawOcr((v) => !v)}
+                className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-white/80 hover:bg-white text-amber-900 border border-amber-300 shrink-0"
+              >
+                {showRawOcr ? "Hide Raw OCR" : "View Raw OCR"}
+              </button>
+            )}
+          </div>
+          {showRawOcr && rawOcrText && (
+            <pre className="text-[11px] font-mono bg-white/90 text-slate-800 p-3 rounded-lg border border-amber-200 max-h-56 overflow-auto whitespace-pre-wrap">
+              {rawOcrText}
+            </pre>
+          )}
+        </div>
+      )}
+
+      {/* Inspector & Manufacturer Only: Legal Metrology Verification / Pre-Print Checklist */}
+      {viewConfig.showOfflineMetrologyPanel && (
+        <LegalMetrologyPanel report={legalMetrologyReport} />
+      )}
 
       {/* Scan Header Bar */}
       <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-4">
@@ -380,7 +605,7 @@ export default function EnhancedScanView({
                 : "bg-slate-100 text-slate-600"
               }`}
           >
-            Fields ({fields.length})
+            Fields ({visibleFields.length})
           </button>
           <button
             onClick={() => setActiveTabMobile("canvas")}
@@ -435,7 +660,7 @@ export default function EnhancedScanView({
               )}
 
               {/* Bounding Box Overlays - only rendered if returned by the vision model */}
-              {fields.map((f) => {
+              {visibleFields.map((f) => {
                 const bbox = f.bbox;
                 if (!bbox) return null;
                 const isHighlighted = highlightedFieldKey === f.key;
@@ -519,17 +744,25 @@ export default function EnhancedScanView({
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
             <div className="p-4 border-b border-slate-200 flex items-center justify-between">
               <div>
-                <h2 className="text-base font-bold text-slate-900">Extracted Packaging Fields</h2>
+                <h2 className="text-base font-bold text-slate-900">
+                  {role === "customer"
+                    ? "Nutrition & Pack Summary Fields"
+                    : role === "manufacturer"
+                      ? "Pre-Print Declaration Fields"
+                      : "Rule Verification OCR Evidence"}
+                </h2>
                 <p className="text-xs text-slate-500">
-                  Traceable OCR extraction. Every change is tracked in <code className="text-brand-800 font-mono">field_edits</code>.
+                  {role === "customer"
+                    ? "Product identity, ingredients, allergens, and nutrition facts extracted from the pack."
+                    : "Traceable OCR evidence. Every correction updates verification status and audit trails."}
                 </p>
               </div>
               <span className="text-xs font-bold text-slate-600 bg-slate-100 px-2.5 py-1 rounded-full">
-                {fields.length} Fields
+                {visibleFields.length} Fields
               </span>
             </div>
 
-            {fields.length === 0 ? (
+            {visibleFields.length === 0 ? (
               <div className="p-6 sm:p-8 text-center space-y-4">
                 <div className="w-12 h-12 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center mx-auto">
                   <AlertTriangle className="w-6 h-6 text-amber-600" />
@@ -562,7 +795,7 @@ export default function EnhancedScanView({
               </div>
             ) : (
               <div className="divide-y divide-slate-100">
-                {fields.map((f) => {
+                {visibleFields.map((f) => {
                   const isHighlighted = highlightedFieldKey === f.key;
                   const isEditing = editingFieldId === f.id;
 
@@ -678,22 +911,64 @@ export default function EnhancedScanView({
             )}
           </div>
 
-          {/* Plain-Language Nutrition Preview - Only rendered if real nutritional fields detected */}
-          {sugarVal !== null || sodiumVal !== null ? (
-            <PlainLanguageNutrition
-              sugarGrams={sugarVal}
-              sodiumMg={sodiumVal}
-              servingGrams={100}
-            />
-          ) : (
-            <div className="bg-white rounded-xl border border-slate-200 p-6 text-center shadow-sm">
-              <p className="text-sm text-slate-500 font-medium">
-                No nutritional values declared or detected on scanned panels.
-              </p>
-            </div>
+          {/* Consumer Only: Plain-Language Nutrition & Ingredient Summary */}
+          {viewConfig.showPlainLanguageNutrition && (
+            <>
+              {sugarVal !== null || sodiumVal !== null || satFatVal !== null ? (
+                <PlainLanguageNutrition
+                  sugarGrams={sugarVal}
+                  sodiumMg={sodiumVal}
+                  saturatedFatGrams={satFatVal}
+                  transFatGrams={transFatVal}
+                  servingGrams={100}
+                />
+              ) : (
+                <div className="bg-white rounded-xl border border-slate-200 p-6 text-center shadow-sm">
+                  <p className="text-sm text-slate-500 font-medium">
+                    No nutritional values declared or detected on scanned panels.
+                  </p>
+                </div>
+              )}
+
+              {(ingredientsVal || allergensVal) && (
+                <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                    Ingredient & Allergen Summary
+                  </h3>
+                  {ingredientsVal && (
+                    <p className="text-xs text-slate-700 leading-relaxed">
+                      <strong>Ingredients:</strong> {ingredientsVal}
+                    </p>
+                  )}
+                  {allergensVal && (
+                    <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                      <strong>Allergens:</strong> {allergensVal}
+                    </p>
+                  )}
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>
+
+      {/* Consumer-Only Drawers (never mounted for Inspector or Manufacturer) */}
+      {viewConfig.showConsumerChat && (
+        <CustomerChatDrawer
+          scanId={scanId}
+          productName={title}
+          isOpen={chatOpen}
+          onClose={() => setChatOpen(false)}
+        />
+      )}
+
+      {viewConfig.showInternationalComparison && (
+        <InternationalComparison
+          scanId={scanId}
+          isOpen={compareOpen}
+          onClose={() => setCompareOpen(false)}
+        />
+      )}
     </div>
   );
 }

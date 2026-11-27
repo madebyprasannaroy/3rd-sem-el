@@ -1,0 +1,28 @@
+import { redirect } from "next/navigation";
+import { getSession } from "@/lib/auth";
+import { canAccessPortal, getPortalPathForRole } from "@/core/roleView";
+import { loadRolePortalScans } from "@/lib/portalData";
+import PortalShell from "@/components/layout/PortalShell";
+import InspectorDashboard from "@/components/dashboard/InspectorDashboard";
+
+export const dynamic = "force-dynamic";
+
+export default async function InspectorPortalPage() {
+  const session = await getSession();
+  if (!session) {
+    redirect("/login");
+  }
+
+  if (!canAccessPortal(session.role, "inspector")) {
+    redirect(getPortalPathForRole(session.role));
+  }
+
+  const scans = await loadRolePortalScans(session);
+
+  return (
+    <PortalShell role="inspector" userEmail={session.email} isDemo={session.isDemo}>
+      <InspectorDashboard initialScans={scans} />
+    </PortalShell>
+  );
+}
+

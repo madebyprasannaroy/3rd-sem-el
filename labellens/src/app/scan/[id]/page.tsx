@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getSession } from "@/lib/auth";
+import { getPortalPathForRole, getRoleViewConfig, projectScanFieldsForRole } from "@/core/roleView";
 import { supabaseUser, supabaseAdmin } from "@/lib/supabaseServer";
 import ScanView, { type Field, type Photo } from "@/components/ScanView";
 import DemoRoleSwitcher from "@/components/ui/DemoRoleSwitcher";
@@ -69,6 +70,9 @@ export default async function ScanPage({ params }: { params: { id: string } }) {
   }
 
   const canEdit = scan.owner_id === session.userId || session.isDemo === true;
+  const portalPath = getPortalPathForRole(session.role);
+  const viewConfig = getRoleViewConfig(session.role);
+  const roleScopedFields = projectScanFieldsForRole(fields, session.role);
 
   return (
     <div className="min-h-screen bg-slate-950/40 text-slate-100 flex flex-col relative font-tenor">
@@ -82,23 +86,24 @@ export default async function ScanPage({ params }: { params: { id: string } }) {
         {/* Breadcrumb Navigation */}
         <div className="flex items-center justify-between">
           <Link
-            href="/dashboard"
+            href={portalPath}
             className="inline-flex items-center gap-1.5 text-xs font-semibold text-eucalyptus hover:text-clay transition-colors"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span>Back to Dashboard</span>
+            <span>Back to {viewConfig.portalName}</span>
           </Link>
           <div className="text-xs text-eucalyptus/70">
-            India Edition • Legal Metrology (Packaged Commodities) Rules 2011
+            {viewConfig.portalName} • {viewConfig.portalSubtitle}
           </div>
         </div>
 
-        {/* Interactive Extraction Review Component */}
+        {/* Role-Isolated Extraction View */}
         <ScanView
           scanId={scan.id}
+          role={session.role}
           initialTitle={scan.title}
           initialStatus={scan.status}
-          initialFields={fields}
+          initialFields={roleScopedFields}
           photos={photos}
           canEdit={canEdit}
           initialScanType={scan.scan_type}

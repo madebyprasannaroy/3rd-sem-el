@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { User, Factory, ShieldAlert, Sparkles, CheckCircle2 } from "lucide-react";
 import type { Role } from "@/core/roles";
+import { getPortalPathForRole } from "@/core/roleView";
 
 interface DemoRoleSwitcherProps {
   currentRole: Role;
@@ -21,7 +22,10 @@ export default function DemoRoleSwitcher({ currentRole, isDemo = false }: DemoRo
   }, [currentRole]);
 
   async function handleSwitch(role: Role) {
-    if (role === activeRole && isDemo) return;
+    const targetPortal = getPortalPathForRole(role);
+    if (role === activeRole && isDemo && typeof window !== "undefined" && window.location.pathname === targetPortal) {
+      return;
+    }
     setSwitching(true);
     try {
       await fetch("/api/auth/demo-switch", {
@@ -31,9 +35,9 @@ export default function DemoRoleSwitcher({ currentRole, isDemo = false }: DemoRo
       });
       setActiveRole(role);
       router.refresh();
-      // Brief delay to allow cookie to register
+      // Navigate immediately to the dedicated, isolated portal route for this role
       setTimeout(() => {
-        window.location.href = "/dashboard";
+        window.location.href = targetPortal;
       }, 150);
     } catch (e) {
       console.error("Failed to switch demo persona:", e);

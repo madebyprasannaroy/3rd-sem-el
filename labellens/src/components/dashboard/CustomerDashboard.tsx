@@ -2,8 +2,9 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { Camera, QrCode, MessageSquare, Globe2, Sparkles, ChevronRight, Clock, ShieldCheck, AlertCircle } from "lucide-react";
+import { Camera, QrCode, MessageSquare, Globe2, Sparkles, ChevronRight, Clock, Utensils } from "lucide-react";
 import type { ScanRow } from "@/components/LiveScanList";
+import { filterScansForRole } from "@/core/roleView";
 import PlainLanguageNutrition from "./PlainLanguageNutrition";
 import CustomerChatDrawer from "./CustomerChatDrawer";
 import InternationalComparison from "./InternationalComparison";
@@ -13,17 +14,36 @@ interface CustomerDashboardProps {
   userId: string;
 }
 
+interface PackSummarySnapshot {
+  sugarGrams: number | null;
+  sodiumMg: number | null;
+  saturatedFatGrams: number | null;
+  transFatGrams: number | null;
+  ingredients: string | null;
+  allergens: string | null;
+  netQuantity: string | null;
+}
+
 export default function CustomerDashboard({ initialScans, userId }: CustomerDashboardProps) {
-  const [scans, setScans] = useState<ScanRow[]>(initialScans);
+  const [scans, setScans] = useState<ScanRow[]>(() => filterScansForRole(initialScans, "customer"));
   const [chatOpen, setChatOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
   const [selectedScanId, setSelectedScanId] = useState<string>(
-    initialScans[0]?.id || "sample-scan-1"
+    filterScansForRole(initialScans, "customer")[0]?.id || "sample-scan-1"
   );
+  const [packSummary, setPackSummary] = useState<PackSummarySnapshot>({
+    sugarGrams: 22,
+    sodiumMg: 280,
+    saturatedFatGrams: 11.2,
+    transFatGrams: 0,
+    ingredients: null,
+    allergens: null,
+    netQuantity: null,
+  });
 
   const selectedScan = scans.find((s) => s.id === selectedScanId) || scans[0];
 
-  // Merge locally scanned items from demo sessions
+  // Merge locally scanned consumer packs only (strictly exclude draft_label proofs)
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
@@ -31,14 +51,17 @@ export default function CustomerDashboard({ initialScans, userId }: CustomerDash
       if (stored) {
         const parsed = JSON.parse(stored);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          const localScans: ScanRow[] = parsed.map((item: any) => ({
-            id: item.id,
-            owner_id: userId,
-            title: item.title,
-            scan_type: item.scanType || "product",
-            status: item.status || "needs_review",
-            created_at: item.createdAt,
-          }));
+          const localScans = filterScansForRole(
+            parsed.map((item: any) => ({
+              id: item.id,
+              owner_id: userId,
+              title: item.title,
+              scan_type: item.scanType || "product",
+              status: item.status || "needs_review",
+              created_at: item.createdAt,
+            })),
+            "customer"
+          );
 
           setScans((prev) => {
             const map = new Map<string, ScanRow>();
@@ -46,7 +69,7 @@ export default function CustomerDashboard({ initialScans, userId }: CustomerDash
             prev.forEach((s) => {
               if (!map.has(s.id)) map.set(s.id, s);
             });
-            return Array.from(map.values());
+            return filterScansForRole(Array.from(map.values()), "customer");
           });
         }
       }
@@ -54,6 +77,41 @@ export default function CustomerDashboard({ initialScans, userId }: CustomerDash
       console.warn("Failed to load local scan list:", e);
     }
   }, [userId]);
+
+  // Load nutrition & ingredient summary for the currently selected consumer scan
+  useEffect(() => {
+    if (typeof window === "undefined" || !selectedScanId) return;
+    try {
+      const raw = localStorage.getItem(`labellens_scan_${selectedScanId}`);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      const fields: { key: string; value: string | null; unit?: string | null }[] =
+        parsed?.extraction?.fields || [];
+      if (fields.length === 0) return;
+
+      const num = (keyPart: string) => {
+        const v = fields.find((f) => f.key.toLowerCase().includes(keyPart))?.value;
+        if (!v) return null;
+        const n = parseFloat(v);
+        return Number.isFinite(n) ? n : null;
+      };
+      const str = (exactKey: string) =>
+        fields.find((f) => f.key.toLowerCase() === exactKey)?.value || null;
+      const netQtyField = fields.find((f) => f.key.toLowerCase() === "net_quantity");
+
+      setPackSummary({
+        sugarGrams: num("sugar") ?? 22,
+        sodiumMg: num("sodium") ?? 280,
+        saturatedFatGrams: num("saturated_fat") ?? 11.2,
+        transFatGrams: num("trans_fat") ?? 0,
+        ingredients: str("ingredients"),
+        allergens: str("allergens"),
+        netQuantity: netQtyField?.value
+          ? `${netQtyField.value}${netQtyField.unit ? ` ${netQtyField.unit}` : ""}`
+          : null,
+      });
+    } catch {}
+  }, [selectedScanId]);
 
   const panels = [
     { name: "Front Panel", desc: "Brand, name & net weight", color: "bg-emerald-50 text-emerald-800 border-emerald-200" },
@@ -70,13 +128,13 @@ export default function CustomerDashboard({ initialScans, userId }: CustomerDash
         <div className="max-w-2xl relative z-10">
           <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/10 backdrop-blur-md text-emerald-200 text-xs font-medium mb-3 border border-white/10">
             <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-            <span>AI Food Label Intelligence • India Edition</span>
+            <span>Consumer Portal • Nutrition & Pack Summary</span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
-            Verify Any Indian Food Pack in Seconds
+            Understand Any Indian Food Pack in Seconds
           </h1>
           <p className="text-emerald-100/90 text-sm mt-2 leading-relaxed">
-            Snap photos of the 4 key panels. We extract mandatory FSSAI declarations, translate sugar to teaspoons, separate elemental sodium from salt, and ground every insight directly to the label.
+            Snap photos of your product pack to translate sugar into teaspoons, separate elemental sodium from table salt, review ingredients & allergens, and compare with UK/EU benchmarks.
           </p>
 
           <div className="mt-5 flex flex-wrap items-center gap-3">
@@ -127,22 +185,46 @@ export default function CustomerDashboard({ initialScans, userId }: CustomerDash
       {/* Deterministic Plain-Language Nutrition Breakdown */}
       <div>
         <div className="flex items-center justify-between mb-2">
-          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-500">
-            Consumer Health Clarity
+          <h2 className="text-sm font-bold uppercase tracking-wider text-eucalyptus/80">
+            Consumer Nutrition & Pack Summary
           </h2>
           {selectedScan && (
-            <span className="text-xs text-slate-500">
-              Showing insights for: <strong className="text-slate-800">{selectedScan.title || "Latest Scan"}</strong>
+            <span className="text-xs text-eucalyptus/70">
+              Showing insights for: <strong className="text-ivory">{selectedScan.title || "Latest Scan"}</strong>
             </span>
           )}
         </div>
         <PlainLanguageNutrition
-          sugarGrams={22}
-          sodiumMg={280}
-          saturatedFatGrams={11.2}
-          transFatGrams={0}
+          sugarGrams={packSummary.sugarGrams}
+          sodiumMg={packSummary.sodiumMg}
+          saturatedFatGrams={packSummary.saturatedFatGrams}
+          transFatGrams={packSummary.transFatGrams}
           servingGrams={100}
         />
+
+        {(packSummary.ingredients || packSummary.allergens || packSummary.netQuantity) && (
+          <div className="mt-4 bg-white rounded-xl border border-slate-200 shadow-sm p-4 space-y-2">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
+              <Utensils className="w-3.5 h-3.5 text-brand-700" />
+              <span>Ingredient & Pack Summary</span>
+            </h3>
+            {packSummary.netQuantity && (
+              <p className="text-xs text-slate-700">
+                <strong>Pack Size:</strong> {packSummary.netQuantity}
+              </p>
+            )}
+            {packSummary.ingredients && (
+              <p className="text-xs text-slate-700 leading-relaxed">
+                <strong>Ingredients:</strong> {packSummary.ingredients}
+              </p>
+            )}
+            {packSummary.allergens && (
+              <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                <strong>Allergens:</strong> {packSummary.allergens}
+              </p>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Recent Scans Section */}
@@ -257,7 +339,7 @@ export default function CustomerDashboard({ initialScans, userId }: CustomerDash
                       href={`/scan/${scan.id}`}
                       className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-brand-700 hover:bg-brand-800 text-white flex items-center gap-1 shadow-sm transition-colors"
                     >
-                      <span>Review Fields</span>
+                      <span>View Summary</span>
                       <ChevronRight className="w-3.5 h-3.5" />
                     </Link>
                   </div>

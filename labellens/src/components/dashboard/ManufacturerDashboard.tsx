@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import Link from "next/link";
 import {
   UploadCloud,
@@ -16,6 +16,7 @@ import {
   Globe,
 } from "lucide-react";
 import type { ScanRow } from "@/components/LiveScanList";
+import { filterScansForRole } from "@/core/roleView";
 import StateAllocationManager from "./StateAllocationManager";
 
 interface ChecklistItem {
@@ -29,9 +30,44 @@ interface ChecklistItem {
 }
 
 export default function ManufacturerDashboard({ initialScans }: { initialScans: ScanRow[] }) {
+  const [draftScans, setDraftScans] = useState<ScanRow[]>(() =>
+    filterScansForRole(initialScans, "manufacturer")
+  );
   const [activeTab, setActiveTab] = useState<"compliance" | "geo_allocations">("compliance");
   const [selectedVersion, setSelectedVersion] = useState("Draft v2 (Latest)");
   const [reportModalOpen, setReportModalOpen] = useState(false);
+
+  // Merge locally uploaded draft_label proofs from localStorage
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const raw = localStorage.getItem("labellens_scan_list");
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return;
+      const localDrafts = filterScansForRole(
+        parsed.map((item: any) => ({
+          id: item.id,
+          title: item.title,
+          status: item.status || "needs_review",
+          scan_type: item.scanType || "product",
+          owner_id: "manufacturer",
+          created_at: item.createdAt,
+        })),
+        "manufacturer"
+      );
+      if (localDrafts.length > 0) {
+        setDraftScans((prev) => {
+          const map = new Map<string, ScanRow>();
+          localDrafts.forEach((d) => map.set(d.id, d));
+          prev.forEach((d) => {
+            if (!map.has(d.id)) map.set(d.id, d);
+          });
+          return filterScansForRole(Array.from(map.values()), "manufacturer");
+        });
+      }
+    } catch {}
+  }, []);
 
   const checklist: ChecklistItem[] = [
     {
@@ -129,13 +165,13 @@ export default function ManufacturerDashboard({ initialScans }: { initialScans: 
       </div>
 
       {/* View Switcher Tabs */}
-      <div className="flex border-b border-slate-200 gap-3 pb-1">
+      <div className="flex border-b border-slate-700 gap-3 pb-1">
         <button
           onClick={() => setActiveTab("compliance")}
           className={`pb-2.5 text-xs sm:text-sm font-bold flex items-center gap-2 border-b-2 transition-all ${
             activeTab === "compliance"
-              ? "border-blue-600 text-blue-900"
-              : "border-transparent text-slate-500 hover:text-slate-800"
+              ? "border-blue-400 text-ivory"
+              : "border-transparent text-slate-400 hover:text-slate-200"
           }`}
         >
           <FileText className="w-4 h-4" />
@@ -146,17 +182,52 @@ export default function ManufacturerDashboard({ initialScans }: { initialScans: 
           onClick={() => setActiveTab("geo_allocations")}
           className={`pb-2.5 text-xs sm:text-sm font-bold flex items-center gap-2 border-b-2 transition-all ${
             activeTab === "geo_allocations"
-              ? "border-emerald-600 text-emerald-900"
-              : "border-transparent text-slate-500 hover:text-slate-800"
+              ? "border-emerald-400 text-ivory"
+              : "border-transparent text-slate-400 hover:text-slate-200"
           }`}
         >
-          <MapPin className="w-4 h-4 text-emerald-600" />
+          <MapPin className="w-4 h-4 text-emerald-400" />
           <span>State & Geo-Routing SKU Allocations</span>
           <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
             Anti-Counterfeit
           </span>
         </button>
       </div>
+
+      {/* Uploaded Draft Label Proofs List */}
+      {activeTab === "compliance" && draftScans.length > 0 && (
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="p-4 border-b border-slate-200 flex items-center justify-between">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Your Draft Label Proofs</h2>
+              <p className="text-xs text-slate-500">Pre-press proofs scoped strictly to your Manufacturer Portal</p>
+            </div>
+            <span className="text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 px-2.5 py-0.5 rounded-full">
+              {draftScans.length} Draft{draftScans.length > 1 ? "s" : ""}
+            </span>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {draftScans.map((draft) => (
+              <div key={draft.id} className="p-3.5 px-4 flex items-center justify-between gap-3 hover:bg-slate-50">
+                <div>
+                  <span className="text-sm font-bold text-slate-900 block">{draft.title || "Untitled Draft Proof"}</span>
+                  <span className="text-xs text-slate-500">
+                    Status: <strong className="uppercase">{draft.status}</strong> •{" "}
+                    {new Date(draft.created_at).toLocaleDateString()}
+                  </span>
+                </div>
+                <Link
+                  href={`/scan/${draft.id}`}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
+                >
+                  <span>Open Draft Checklist</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </Link>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Tab 1: Geo Allocations / Master Specs Manager */}
       {activeTab === "geo_allocations" ? (

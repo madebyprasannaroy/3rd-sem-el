@@ -2,9 +2,11 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { ShieldCheck, Scale, History, KeyRound, AlertCircle, CheckCircle2, ChevronRight, Lock, Eye, Edit3, Activity } from "lucide-react";
+import { ShieldCheck, Scale, History, KeyRound, AlertCircle, CheckCircle2, ChevronRight, Lock, Eye, Edit3, Activity, WifiOff } from "lucide-react";
 import type { ScanRow } from "@/components/LiveScanList";
 import LiveScanList from "@/components/LiveScanList";
+import OfflineSyncBanner from "@/components/ui/OfflineSyncBanner";
+import { listOfflineInspections, type OfflineInspectionRecord } from "@/lib/offline/offlineInspectionStore";
 
 interface AuditEvent {
   id: number;
@@ -31,6 +33,7 @@ interface RuleItem {
 
 export default function InspectorDashboard({ initialScans }: { initialScans: ScanRow[] }) {
   const [activeTab, setActiveTab] = useState<"live-feed" | "rules" | "audit">("live-feed");
+  const [offlineScans, setOfflineScans] = useState<OfflineInspectionRecord[]>([]);
   const [rules, setRules] = useState<RuleItem[]>([]);
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
   const [stepUpModalOpen, setStepUpModalOpen] = useState(false);
@@ -41,6 +44,11 @@ export default function InspectorDashboard({ initialScans }: { initialScans: Sca
   const [stepUpSuccess, setStepUpSuccess] = useState<string | null>(null);
 
   useEffect(() => {
+    // Load locally stored offline inspections from IndexedDB
+    listOfflineInspections()
+      .then((records) => setOfflineScans(records))
+      .catch(() => {});
+
     // Fetch rules
     fetch("/api/rulesets")
       .then((res) => res.json())
@@ -128,63 +136,127 @@ export default function InspectorDashboard({ initialScans }: { initialScans: Sca
       </div>
 
       {/* Navigation Tabs */}
-      <div className="flex border-b border-slate-200 gap-2">
+      <div className="flex border-b border-slate-700 gap-2">
         <button
           onClick={() => setActiveTab("live-feed")}
           className={`px-4 py-2.5 text-sm font-bold border-b-2 flex items-center gap-2 transition-all ${
             activeTab === "live-feed"
-              ? "border-amber-600 text-amber-900 bg-amber-50/50"
-              : "border-transparent text-slate-600 hover:text-slate-900"
+              ? "border-amber-400 text-ivory bg-amber-500/10"
+              : "border-transparent text-slate-400 hover:text-slate-200"
           }`}
         >
           <Activity className="w-4 h-4" />
-          <span>Pan-System Live Scan Feed</span>
-          <span className="text-xs bg-slate-200 px-1.5 py-0.2 rounded-full text-slate-700">{initialScans.length}</span>
+          <span>Field & Offline Scan Feed</span>
+          <span className="text-xs bg-slate-800 px-1.5 py-0.2 rounded-full text-slate-200">
+            {initialScans.length + offlineScans.length}
+          </span>
         </button>
 
         <button
           onClick={() => setActiveTab("rules")}
           className={`px-4 py-2.5 text-sm font-bold border-b-2 flex items-center gap-2 transition-all ${
             activeTab === "rules"
-              ? "border-amber-600 text-amber-900 bg-amber-50/50"
-              : "border-transparent text-slate-600 hover:text-slate-900"
+              ? "border-amber-400 text-ivory bg-amber-500/10"
+              : "border-transparent text-slate-400 hover:text-slate-200"
           }`}
         >
           <Scale className="w-4 h-4" />
           <span>Rule Governance & Legal Sources</span>
-          <span className="text-xs bg-slate-200 px-1.5 py-0.2 rounded-full text-slate-700">{rules.length}</span>
+          <span className="text-xs bg-slate-800 px-1.5 py-0.2 rounded-full text-slate-200">{rules.length}</span>
         </button>
 
         <button
           onClick={() => setActiveTab("audit")}
           className={`px-4 py-2.5 text-sm font-bold border-b-2 flex items-center gap-2 transition-all ${
             activeTab === "audit"
-              ? "border-amber-600 text-amber-900 bg-amber-50/50"
-              : "border-transparent text-slate-600 hover:text-slate-900"
+              ? "border-amber-400 text-ivory bg-amber-500/10"
+              : "border-transparent text-slate-400 hover:text-slate-200"
           }`}
         >
           <History className="w-4 h-4" />
           <span>Immutable Audit Log</span>
-          <span className="text-xs bg-slate-200 px-1.5 py-0.2 rounded-full text-slate-700">{auditEvents.length}</span>
+          <span className="text-xs bg-slate-800 px-1.5 py-0.2 rounded-full text-slate-200">{auditEvents.length}</span>
         </button>
       </div>
 
-      {/* Tab 1: Live Field Feed */}
+      {/* Tab 1: Live & Offline Field Feed */}
       {activeTab === "live-feed" && (
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-          <div className="p-4 border-b border-slate-200 flex items-center justify-between">
-            <div>
-              <h2 className="text-base font-bold text-slate-900">Live Field Feed (All System Scans)</h2>
-              <p className="text-xs text-slate-500">
-                Authorized under <code className="text-amber-800 font-mono">scans_inspector_read</code> PostgreSQL RLS policy
-              </p>
+        <div className="space-y-4">
+          <OfflineSyncBanner />
+
+          {offlineScans.length > 0 && (
+            <div className="bg-white rounded-xl border border-amber-200 shadow-sm overflow-hidden">
+              <div className="p-4 border-b border-amber-200 bg-amber-50/70 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <WifiOff className="w-4 h-4 text-amber-700" />
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900">
+                      Offline Field Inspections (IndexedDB & Legal Metrology)
+                    </h2>
+                    <p className="text-xs text-slate-600">
+                      Local Tesseract OCR & deterministic Legal Metrology (PC) Rules, 2011 checks
+                    </p>
+                  </div>
+                </div>
+                <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300">
+                  {offlineScans.length} Local
+                </span>
+              </div>
+              <div className="divide-y divide-slate-100">
+                {offlineScans.map((rec) => {
+                  const s = rec.legalMetrologyReport?.summary;
+                  return (
+                    <div key={rec.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50">
+                      <div>
+                        <Link
+                          href={`/scan/${rec.id}`}
+                          className="font-bold text-slate-900 hover:text-brand-700 text-sm flex items-center gap-1.5"
+                        >
+                          <span>{rec.title}</span>
+                          <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                        </Link>
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-1">
+                          <span className="font-mono">{rec.id}</span>
+                          <span>•</span>
+                          <span>{rec.synced ? "Synced" : "Pending Sync"}</span>
+                          {s && (
+                            <>
+                              <span>•</span>
+                              <span className="text-emerald-700 font-semibold">{s.passed} PASS</span>
+                              {s.failed > 0 && <span className="text-rose-700 font-semibold">{s.failed} FAIL</span>}
+                              {s.needsReview > 0 && <span className="text-amber-700 font-semibold">{s.needsReview} REVIEW</span>}
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      <Link
+                        href={`/scan/${rec.id}`}
+                        className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold self-start sm:self-center"
+                      >
+                        Verify Rules & OCR
+                      </Link>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
-            <span className="text-xs font-semibold px-2.5 py-1 bg-amber-100 text-amber-800 rounded-full border border-amber-300">
-              Inspector Read-All Scope
-            </span>
-          </div>
-          <div className="p-4">
-            <LiveScanList initial={initialScans} showOwner={true} />
+          )}
+
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+            <div className="p-4 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">Live Field Feed (All System Scans)</h2>
+                <p className="text-xs text-slate-500">
+                  Authorized under <code className="text-amber-800 font-mono">scans_inspector_read</code> PostgreSQL RLS policy
+                </p>
+              </div>
+              <span className="text-xs font-semibold px-2.5 py-1 bg-amber-100 text-amber-800 rounded-full border border-amber-300">
+                Inspector Read-All Scope
+              </span>
+            </div>
+            <div className="p-4">
+              <LiveScanList initial={initialScans} showOwner={true} />
+            </div>
           </div>
         </div>
       )}

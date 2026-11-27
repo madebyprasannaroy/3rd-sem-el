@@ -4,6 +4,7 @@ import { useState } from "react";
 import { ScanLine, Lock, Mail, ArrowRight, ShieldCheck, Sparkles, User, Factory, ShieldAlert, AlertCircle } from "lucide-react";
 import { supabaseBrowser } from "@/lib/supabaseBrowser";
 import type { Role } from "@/core/roles";
+import { getPortalPathForRole } from "@/core/roleView";
 
 export default function LoginPage() {
   const [email, setEmail] = useState("");
@@ -35,7 +36,7 @@ export default function LoginPage() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ role: matchRole }),
         });
-        window.location.href = "/dashboard";
+        window.location.href = getPortalPathForRole(matchRole);
         return;
       }
 
@@ -56,7 +57,7 @@ export default function LoginPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ role }),
       });
-      window.location.href = "/dashboard";
+      window.location.href = getPortalPathForRole(role);
     } catch (err) {
       setError("Failed to enter demo mode");
       setBusy(false);

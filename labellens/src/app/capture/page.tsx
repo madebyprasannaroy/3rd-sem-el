@@ -1,7 +1,20 @@
-"use client";
+import { redirect } from "next/navigation";
+import { getSession } from "@/lib/auth";
+import NewScanClient from "@/components/scan/NewScanClient";
 
-import NewScan from "@/app/scan/new/page";
+export const dynamic = "force-dynamic";
 
-export default function CapturePage() {
-  return <NewScan />;
+export default async function CapturePage() {
+  const session = await getSession();
+  if (!session) {
+    redirect("/login");
+  }
+
+  return (
+    <NewScanClient
+      role={session.role}
+      userEmail={session.email}
+      isDemo={session.isDemo}
+    />
+  );
 }

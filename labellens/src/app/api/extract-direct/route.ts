@@ -8,14 +8,72 @@ import { evaluateAntiCounterfeit, type MasterTemplate, DEFAULT_MASTER_TEMPLATES 
 export async function POST(req: Request) {
   try {
     const body = await req.json();
-    const { images, title, scanType, barcode, batchNumber, geoLocation } = body as {
-      images: { panel: string; base64: string; mimeType: string }[];
+    const { images, title, scanType, barcode, batchNumber, geoLocation, offlineSync, offlineRecord } = body as {
+      images?: { panel: string; base64: string; mimeType: string }[];
       title?: string;
       scanType?: string;
       barcode?: string;
       batchNumber?: string;
       geoLocation?: { city?: string; state?: string; lat?: number; lng?: number };
+      offlineSync?: boolean;
+      offlineRecord?: {
+        id: string;
+        fields: { key: string; value: string | null; unit?: string | null; confidence: number; status: string }[];
+        extractionSource?: string;
+        createdAt?: string;
+      };
     };
+
+    // Handle synced offline inspection records (captured locally via Tesseract.js when offline)
+    if (offlineSync && offlineRecord) {
+      let syncedScanId: string | null = null;
+      try {
+        const admin = supabaseAdmin();
+        const session = await getSession();
+        const ownerId =
+          session && !session.isDemo && session.userId && session.userId.length === 36
+            ? session.userId
+            : await getOrCreateDefaultUserId();
+
+        if (ownerId) {
+          const { data: scanRow } = await admin
+            .from("scans")
+            .insert({
+              title: title?.trim() || "Offline Package Scan",
+              owner_id: ownerId,
+              scan_type: scanType === "draft_label" ? "draft_label" : "product",
+              status: "needs_review",
+            })
+            .select("id")
+            .single();
+
+          if (scanRow?.id) {
+            syncedScanId = scanRow.id;
+            if (Array.isArray(offlineRecord.fields) && offlineRecord.fields.length > 0) {
+              await admin.from("extracted_fields").insert(
+                offlineRecord.fields.map((f) => ({
+                  scan_id: scanRow.id,
+                  key: f.key,
+                  value: f.value,
+                  unit: f.unit || null,
+                  confidence: typeof f.confidence === "number" ? f.confidence : 0.5,
+                  status: f.status === "ok" || f.status === "uncertain" || f.status === "missing" ? f.status : "uncertain",
+                  source_asset_id: null,
+                }))
+              );
+            }
+          }
+        }
+      } catch (syncErr) {
+        console.warn("Offline sync persistence note:", syncErr);
+      }
+
+      return NextResponse.json({
+        ok: true,
+        synced: true,
+        scan_id: syncedScanId || offlineRecord.id,
+      });
+    }
 
     if (!images || !Array.isArray(images) || images.length === 0) {
       return NextResponse.json(
