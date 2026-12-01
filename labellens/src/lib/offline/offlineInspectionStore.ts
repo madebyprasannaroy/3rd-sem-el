@@ -50,6 +50,8 @@ export interface OfflineInspectionRecord {
   synced: boolean;
   /** City / location of scan */
   scanCity?: string;
+  /** Structured geoLocation metadata */
+  geoLocation?: { city?: string; state?: string; lat?: number; lng?: number };
   /** Manual barcode entry */
   manualBarcode?: string;
   /** Manual batch number entry */
@@ -147,26 +149,10 @@ export async function listOfflineInspections(): Promise<OfflineInspectionRecord[
   });
 }
 
-/** List only unsynced inspections (pending upload) */
+/** List only unsynced inspections (pending upload) without illegal boolean IDBKeyRange */
 export async function listUnsyncedInspections(): Promise<OfflineInspectionRecord[]> {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(INSPECTION_STORE, "readonly");
-    const index = tx.objectStore(INSPECTION_STORE).index("by_synced");
-    const req = index.openCursor(IDBKeyRange.only(false));
-    const results: OfflineInspectionRecord[] = [];
-
-    req.onsuccess = () => {
-      const cursor = req.result;
-      if (cursor) {
-        results.push(cursor.value as OfflineInspectionRecord);
-        cursor.continue();
-      } else {
-        resolve(results);
-      }
-    };
-    req.onerror = () => reject(req.error);
-  });
+  const all = await listOfflineInspections();
+  return all.filter((rec) => !rec.synced);
 }
 
 /** Update specific fields of an inspection */

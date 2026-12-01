@@ -62,5 +62,7 @@ export async function middleware(req: NextRequest) {
   return res;
 }
 
-// Skip static assets so the middleware only runs on pages and API routes.
-export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"] };
+// Skip static, PWA, and local OCR assets so the middleware only runs on pages and API routes.
+export const config = {
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|sw.js|manifest.json|tesseract/|tessdata/|icon.png).*)"],
+};

@@ -31,20 +31,34 @@ export default async function ScanPage({ params }: { params: { id: string } }) {
 
     if (scanData) {
       scan = scanData;
-      const { data: fieldsData } = await sb
-        .from("extracted_fields")
-        .select("id,key,value,unit,confidence,status")
-        .eq("scan_id", params.id)
-        .order("key");
-
-      if (fieldsData) {
-        fields = fieldsData as Field[];
-      }
 
       const { data: assets } = await sb
         .from("image_assets")
         .select("id,panel,storage_key")
         .eq("scan_id", params.id);
+
+      const assetPanelById = new Map<string, string>();
+      for (const a of assets ?? []) {
+        assetPanelById.set(a.id, a.panel);
+      }
+
+      const { data: fieldsData } = await sb
+        .from("extracted_fields")
+        .select("id,key,value,unit,confidence,status,source_asset_id")
+        .eq("scan_id", params.id)
+        .order("key");
+
+      if (fieldsData) {
+        fields = fieldsData.map((f) => ({
+          id: f.id,
+          key: f.key,
+          value: f.value,
+          unit: f.unit,
+          confidence: f.confidence,
+          status: f.status,
+          panel_source: f.source_asset_id ? assetPanelById.get(f.source_asset_id) : undefined,
+        }));
+      }
 
       photos = await Promise.all(
         (assets ?? []).map(async (a) => {
@@ -54,10 +68,9 @@ export default async function ScanPage({ params }: { params: { id: string } }) {
       );
     }
   } catch {
-    // If not found in live DB, scan remains null and will be hydrated from localStorage on client
+    // If not found in live DB, scan remains null and will be hydrated from localStorage / IndexedDB on client
   }
 
-  // If scan record not in Supabase, pass empty state to let client hydrate from localStorage
   if (!scan) {
     scan = {
       id: params.id,
@@ -69,35 +82,30 @@ export default async function ScanPage({ params }: { params: { id: string } }) {
     photos = [];
   }
 
-  const canEdit = scan.owner_id === session.userId || session.isDemo === true;
+  const canEdit = scan.owner_id === session.userId || session.role === "inspector" || session.isDemo === true;
   const portalPath = getPortalPathForRole(session.role);
   const viewConfig = getRoleViewConfig(session.role);
   const roleScopedFields = projectScanFieldsForRole(fields, session.role);
 
   return (
-    <div className="min-h-screen bg-slate-950/40 text-slate-100 flex flex-col relative font-tenor">
-      {/* 1-Click Demo Persona Switcher Bar */}
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
       <DemoRoleSwitcher currentRole={session.role} isDemo={session.isDemo} />
-
-      {/* Main Navbar */}
       <Navbar role={session.role} userEmail={session.email} />
 
-      <main className="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 flex-1 space-y-4 relative z-10">
-        {/* Breadcrumb Navigation */}
+      <main className="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 flex-1 space-y-4">
         <div className="flex items-center justify-between">
           <Link
             href={portalPath}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-eucalyptus hover:text-clay transition-colors"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-emerald-700 transition-colors"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>Back to {viewConfig.portalName}</span>
           </Link>
-          <div className="text-xs text-eucalyptus/70">
+          <div className="text-xs text-slate-500">
             {viewConfig.portalName} • {viewConfig.portalSubtitle}
           </div>
         </div>
 
-        {/* Role-Isolated Extraction View */}
         <ScanView
           scanId={scan.id}
           role={session.role}

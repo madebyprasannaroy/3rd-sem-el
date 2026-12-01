@@ -59,6 +59,12 @@ export async function POST(req: NextRequest) {
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  if (session.role !== "manufacturer" && session.role !== "inspector") {
+    return NextResponse.json(
+      { error: "Forbidden: Only manufacturers and inspectors may modify master templates." },
+      { status: 403 }
+    );
+  }
 
   try {
     const body = await req.json();

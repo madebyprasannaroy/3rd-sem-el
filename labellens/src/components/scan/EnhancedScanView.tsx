@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import type { Role } from "@/core/roles";
 import { getRoleViewConfig, projectScanFieldsForRole } from "@/core/roleView";
+import { canonicalizeFieldKey, parseQrPayload } from "@/core/fieldCanonical";
 import PlainLanguageNutrition from "@/components/dashboard/PlainLanguageNutrition";
 import CustomerChatDrawer from "@/components/dashboard/CustomerChatDrawer";
 import InternationalComparison from "@/components/dashboard/InternationalComparison";
@@ -29,7 +30,11 @@ import {
   type CounterfeitAssessment,
 } from "@/core/antiCounterfeit";
 import { runLegalMetrologyChecks, type LegalMetrologyReport } from "@/core/rules/legalMetrologyOffline";
-import { getOfflineInspection, updateOfflineInspection } from "@/lib/offline/offlineInspectionStore";
+import {
+  getOfflineInspection,
+  getInspectionPhotos,
+  updateOfflineInspection,
+} from "@/lib/offline/offlineInspectionStore";
 
 export interface Field {
   id: string;
@@ -38,6 +43,7 @@ export interface Field {
   unit: string | null;
   confidence: number | null;
   status: string;
+  panel_source?: string;
   bbox?: { x: number; y: number; w: number; h: number };
 }
 
@@ -56,6 +62,26 @@ interface EnhancedScanViewProps {
   photos: Photo[];
   canEdit: boolean;
   initialScanType?: string | null;
+}
+
+function parseNutrientNumber(raw?: string | null): number | null {
+  if (!raw) return null;
+  const cleaned = raw.replace(/^<\s*/, "").trim();
+  const n = parseFloat(cleaned);
+  return Number.isFinite(n) ? n : null;
+}
+
+function toBboxPct(rawBox?: [number, number, number, number]): Field["bbox"] | undefined {
+  if (!Array.isArray(rawBox) || rawBox.length !== 4) return undefined;
+  const [ymin, xmin, ymax, xmax] = rawBox;
+  if (![ymin, xmin, ymax, xmax].every((n) => typeof n === "number" && Number.isFinite(n))) {
+    return undefined;
+  }
+  const x = Math.max(0, Math.min(99, Math.round(xmin / 10)));
+  const y = Math.max(0, Math.min(99, Math.round(ymin / 10)));
+  const w = Math.max(1, Math.min(100 - x, Math.round((xmax - xmin) / 10)));
+  const h = Math.max(1, Math.min(100 - y, Math.round((ymax - ymin) / 10)));
+  return { x, y, w, h };
 }
 
 export default function EnhancedScanView({
@@ -89,16 +115,14 @@ export default function EnhancedScanView({
   const [chatOpen, setChatOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
 
-  // Hydrate from localStorage for instant client-side extractions
+  // Hydrate from localStorage + IndexedDB while preserving Postgres UUIDs when present
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
       const saved = localStorage.getItem(`labellens_scan_${scanId}`);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (parsed.scanType) {
-          setScanType(parsed.scanType);
-        }
+        if (parsed.scanType) setScanType(parsed.scanType);
         if (parsed.title) {
           setTitle(parsed.title);
         } else if (parsed.extraction?.product_summary?.product_name) {
@@ -121,20 +145,21 @@ export default function EnhancedScanView({
           setExtractionSource("offline_tesseract");
         }
         if (parsed.photos && Array.isArray(parsed.photos) && parsed.photos.length > 0) {
-          const loadedPhotos: Photo[] = parsed.photos.map((p: any, idx: number) => ({
-            id: `local-p-${idx}`,
-            panel: p.panel,
-            url: p.dataUrl,
-          }));
-          setPhotosList(loadedPhotos);
+          setPhotosList((prev) => {
+            if (prev.length > 0 && prev.some((p) => p.url)) return prev;
+            return parsed.photos.map((p: any, idx: number) => ({
+              id: `local-p-${idx}`,
+              panel: p.panel,
+              url: p.dataUrl,
+            }));
+          });
         }
 
-        // Hydrate from IndexedDB if photo URLs are stripped or missing
-        getPhotosFromIndexedDB(scanId).then((idbPhotos: { panel: string; dataUrl: string }[] | null) => {
+        getPhotosFromIndexedDB(scanId).then((idbPhotos) => {
           if (idbPhotos && idbPhotos.length > 0) {
-            setPhotosList((prev: Photo[]) => {
-              if (prev.length > 0 && prev.some((p: Photo) => p.url)) return prev;
-              return idbPhotos.map((p: { panel: string; dataUrl: string }, idx: number) => ({
+            setPhotosList((prev) => {
+              if (prev.length > 0 && prev.some((p) => p.url)) return prev;
+              return idbPhotos.map((p, idx) => ({
                 id: `idb-p-${idx}`,
                 panel: p.panel,
                 url: p.dataUrl,
@@ -142,24 +167,42 @@ export default function EnhancedScanView({
             });
           }
         });
-        if (parsed.extraction?.fields && Array.isArray(parsed.extraction.fields) && parsed.extraction.fields.length > 0) {
-          const loadedFields: Field[] = parsed.extraction.fields.map((f: any, idx: number) => ({
-            id: `f-${idx + 1}`,
-            key: f.key,
-            value: f.value,
-            unit: f.unit || null,
-            confidence: f.confidence,
-            status: f.status,
-            bbox: f.bounding_box
-              ? {
-                x: Math.round(f.bounding_box[1] / 10),
-                y: Math.round(f.bounding_box[0] / 10),
-                w: Math.round((f.bounding_box[3] - f.bounding_box[1]) / 10),
-                h: Math.round((f.bounding_box[2] - f.bounding_box[0]) / 10),
+
+        if (
+          parsed.extraction?.fields &&
+          Array.isArray(parsed.extraction.fields) &&
+          parsed.extraction.fields.length > 0
+        ) {
+          setFields((prev) => {
+            if (prev.length > 0) {
+              // Preserve server Postgres UUIDs while merging bounding_box & panel_source
+              const metaByKey = new Map<string, { bbox?: Field["bbox"]; panel_source?: string }>();
+              for (const lf of parsed.extraction.fields) {
+                metaByKey.set(canonicalizeFieldKey(lf.key), {
+                  bbox: toBboxPct(lf.bounding_box),
+                  panel_source: lf.panel_source,
+                });
               }
-              : undefined,
-          }));
-          setFields(loadedFields);
+              return prev.map((dbField) => {
+                const meta = metaByKey.get(canonicalizeFieldKey(dbField.key));
+                return {
+                  ...dbField,
+                  bbox: dbField.bbox ?? meta?.bbox,
+                  panel_source: dbField.panel_source ?? meta?.panel_source,
+                };
+              });
+            }
+            return parsed.extraction.fields.map((f: any, idx: number) => ({
+              id: `f-${idx + 1}`,
+              key: f.key,
+              value: f.value,
+              unit: f.unit || null,
+              confidence: f.confidence,
+              status: f.status,
+              panel_source: f.panel_source,
+              bbox: toBboxPct(f.bounding_box),
+            }));
+          });
         }
       }
     } catch (e) {
@@ -168,16 +211,21 @@ export default function EnhancedScanView({
       setHydrated(true);
     }
 
-    // Fallback hydration from IndexedDB offline store (survives localStorage pruning)
+    // Fallback hydration from IndexedDB offline inspection store (survives localStorage pruning)
     getOfflineInspection(scanId)
       .then((rec) => {
         if (!rec) return;
+        if (rec.title) setTitle((prev) => (prev === "New Package Scan" ? rec.title : prev));
+        if (rec.scanType) setScanType((prev) => prev || rec.scanType);
         if (rec.rawOcrText) setRawOcrText((prev) => prev || rec.rawOcrText || null);
         if (rec.extractionSource === "offline_tesseract") {
           setExtractionSource("offline_tesseract");
         }
         if (rec.legalMetrologyReport) {
           setLegalMetrologyReport((prev) => prev || rec.legalMetrologyReport || null);
+        }
+        if (rec.antiCounterfeit) {
+          setAntiCounterfeit((prev) => prev || rec.antiCounterfeit);
         }
         setFields((prev) => {
           if (prev.length > 0) return prev;
@@ -188,6 +236,21 @@ export default function EnhancedScanView({
             unit: f.unit || null,
             confidence: f.confidence,
             status: f.status,
+            panel_source: f.panel_source,
+          }));
+        });
+      })
+      .catch(() => {});
+
+    getInspectionPhotos(scanId)
+      .then((offlinePhotos) => {
+        if (!offlinePhotos || offlinePhotos.length === 0) return;
+        setPhotosList((prev) => {
+          if (prev.length > 0 && prev.some((p) => p.url)) return prev;
+          return offlinePhotos.map((p, idx) => ({
+            id: `offline-p-${idx}`,
+            panel: p.panel,
+            url: p.dataUrl,
           }));
         });
       })
@@ -243,8 +306,11 @@ export default function EnhancedScanView({
     setLegalMetrologyReport(report);
   }, [hydrated, fields, legalMetrologyReport, viewConfig.showOfflineMetrologyPanel]);
 
-  // Handler to re-evaluate anti-counterfeit assessment with simulated geo-location / barcodes
-  async function handleRefreshAntiCounterfeit(context?: { city?: string; barcode?: string; batchNumber?: string }) {
+  async function handleRefreshAntiCounterfeit(context?: {
+    city?: string;
+    barcode?: string;
+    batchNumber?: string;
+  }) {
     try {
       const res = await fetch(`/api/scans/${scanId}/anti-counterfeit`, {
         method: "POST",
@@ -260,7 +326,6 @@ export default function EnhancedScanView({
         const data = await res.json();
         if (data.ok && data.assessment) {
           setAntiCounterfeit(data.assessment);
-          // Persist back to localStorage
           try {
             const saved = localStorage.getItem(`labellens_scan_${scanId}`);
             if (saved) {
@@ -291,6 +356,7 @@ export default function EnhancedScanView({
         { event: "*", schema: "public", table: "extracted_fields", filter: `scan_id=eq.${scanId}` },
         (p) => {
           const row = p.new as Field;
+          if (!row?.id) return;
           setFields((cur) =>
             cur.some((f) => f.id === row.id)
               ? cur.map((f) => (f.id === row.id ? { ...f, ...row } : f))
@@ -304,21 +370,21 @@ export default function EnhancedScanView({
         (p) => {
           const row = p.new as any;
           if (row?.authenticity_score !== undefined) {
-            setAntiCounterfeit((prev) => ({
-              authenticity_score: row.authenticity_score,
-              verdict: row.verdict,
-              flags: row.flags || [],
-              matched_brand: prev?.matched_brand,
-              matched_template_id: prev?.matched_template_id,
-              checks: prev?.checks || {
-                brandCheck: { status: "passed", details: "Verified in real-time" },
-                fssaiCheck: { status: "passed", details: "Verified in real-time" },
-                barcodeCheck: { status: "passed", details: "Verified in real-time" },
-                batchCheck: { status: "passed", details: "Verified in real-time" },
-                geoCheck: { status: "passed", details: "Verified in real-time" },
-                formulaCheck: { status: "passed", details: "Verified in real-time" },
-              },
-            }));
+            setAntiCounterfeit((prev) => {
+              const recomputed = evaluateAntiCounterfeit(
+                fields.map((f) => ({ key: f.key, value: f.value })),
+                { geoLocation: row.geo_location || undefined },
+                DEFAULT_MASTER_TEMPLATES
+              );
+              return {
+                ...recomputed,
+                authenticity_score: row.authenticity_score,
+                verdict: row.verdict,
+                flags: row.flags || [],
+                matched_brand: prev?.matched_brand ?? recomputed.matched_brand,
+                matched_template_id: prev?.matched_template_id ?? recomputed.matched_template_id,
+              };
+            });
           }
         }
       )
@@ -327,9 +393,8 @@ export default function EnhancedScanView({
     return () => {
       sb.removeChannel(ch);
     };
-  }, [scanId]);
+  }, [scanId, fields]);
 
-  // Sends corrected value to backend PATCH /api/scans/:id/fields/:fid (with local/IndexedDB fallback)
   async function saveField(f: Field, newValue: string) {
     if (newValue === f.value) {
       setEditingFieldId(null);
@@ -375,7 +440,7 @@ export default function EnhancedScanView({
             unit: item.unit,
             confidence: item.confidence ?? 1,
             status: item.status,
-            panel_source: "unknown",
+            panel_source: item.panel_source || "unknown",
             correctedValue: item.id === f.id ? newValue : undefined,
             reviewed: true,
           })),
@@ -400,7 +465,6 @@ export default function EnhancedScanView({
       setSaveMessage(`✓ Corrected ${f.key} (Audited)`);
       setTimeout(() => setSaveMessage(null), 3000);
     } catch {
-      // In offline / client mode, update local state, IndexedDB, and re-run rules
       setFields(updatedFields);
       await recomputeLocalAndPersist();
       setSaveMessage(`✓ Updated ${f.key} (Saved Locally)`);
@@ -410,21 +474,20 @@ export default function EnhancedScanView({
     }
   }
 
-  // If neither DB nor localStorage contains the scan, display explicit notice
   if (hydrated && fields.length === 0 && photosList.length === 0) {
     return (
       <div className="bg-white p-8 rounded-2xl border border-slate-200 shadow-sm text-center max-w-xl mx-auto my-12 space-y-4">
-        <div className="w-12 h-12 rounded-full bg-amber-100 text-amber-700 flex items-center justify-center mx-auto">
+        <div className="w-12 h-12 rounded-full bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center mx-auto">
           <AlertTriangle className="w-6 h-6" />
         </div>
         <h2 className="text-lg font-bold text-slate-900">Scan not found or no fields extracted yet</h2>
-        <p className="text-sm text-slate-500">
+        <p className="text-sm text-slate-600">
           This scan record does not contain any extracted packaging fields or uploaded panel images.
         </p>
         <div className="pt-2">
           <Link
             href="/scan/new"
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-brand-700 hover:bg-brand-800 text-white font-bold text-sm shadow-sm transition-all"
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-sm transition-all"
           >
             <Upload className="w-4 h-4" />
             <span>Upload Packaging Images</span>
@@ -434,43 +497,66 @@ export default function EnhancedScanView({
     );
   }
 
-  // Active photo & role-projected fields
   const currentPhoto = photosList[activePanelIndex] || photosList[0];
   const visibleFields = projectScanFieldsForRole(fields, role);
 
-  // Consumer-only nutrition metrics (never rendered for inspectors/manufacturers)
-  const sugarField = fields.find((f) => f.key.includes("sugar"))?.value;
-  const sodiumField = fields.find((f) => f.key.includes("sodium"))?.value;
-  const satFatField = fields.find((f) => f.key.includes("saturated_fat"))?.value;
-  const transFatField = fields.find((f) => f.key.includes("trans_fat"))?.value;
+  // Filter bounding boxes strictly to the active panel (or all fields when full_pack or single photo)
+  const activePanel = currentPhoto?.panel || "full_pack";
+  const overlayFields = visibleFields.filter((f) => {
+    if (!f.bbox) return false;
+    if (activePanel === "full_pack") return true;
+    if (photosList.length === 1 && activePanel === "front") return true;
+    if (!f.panel_source || f.panel_source === "unknown") return activePanel === "front";
+    return f.panel_source === activePanel;
+  });
+
+  // Prioritize total_sugar_g / sugar_per_100g before generic sugar; parse safely without NaN
+  const sugarField =
+    fields.find((f) => f.key.toLowerCase() === "total_sugar_g")?.value ||
+    fields.find((f) => f.key.toLowerCase() === "sugar_per_100g")?.value ||
+    fields.find((f) => f.key.toLowerCase().includes("sugar") && !f.key.toLowerCase().includes("added"))?.value ||
+    fields.find((f) => f.key.toLowerCase().includes("sugar"))?.value;
+  const sodiumField =
+    fields.find((f) => f.key.toLowerCase() === "sodium_mg")?.value ||
+    fields.find((f) => f.key.toLowerCase().includes("sodium"))?.value;
+  const satFatField = fields.find((f) => f.key.toLowerCase().includes("saturated_fat"))?.value;
+  const transFatField = fields.find((f) => f.key.toLowerCase().includes("trans_fat"))?.value;
   const ingredientsVal = fields.find((f) => f.key === "ingredients")?.value;
   const allergensVal = fields.find((f) => f.key === "allergens")?.value;
-  const sugarVal = sugarField ? parseFloat(sugarField) : null;
-  const sodiumVal = sodiumField ? parseFloat(sodiumField) : null;
-  const satFatVal = satFatField ? parseFloat(satFatField) : null;
-  const transFatVal = transFatField ? parseFloat(transFatField) : null;
+
+  const sugarVal = parseNutrientNumber(sugarField);
+  const sodiumVal = parseNutrientNumber(sodiumField);
+  const satFatVal = parseNutrientNumber(satFatField);
+  const transFatVal = parseNutrientNumber(transFatField);
+
+  const qrRawField = fields.find((f) => canonicalizeFieldKey(f.key) === "qr_code_data")?.value;
+  const parsedQrItems = qrRawField
+    ? qrRawField
+        .split(" | ")
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((s) => parseQrPayload(s))
+    : [];
 
   return (
     <div className="space-y-6">
       {/* Role-Scoped Title Banner */}
-      <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="bg-white p-5 rounded-2xl border border-slate-200/90 shadow-sm hover:shadow-md transition-all duration-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <span className="text-[11px] font-bold uppercase tracking-wider text-brand-700 flex items-center gap-1">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 flex items-center gap-1">
             <Sparkles className="w-3.5 h-3.5" />
             {viewConfig.portalName} • {viewConfig.portalSubtitle}
           </span>
-          <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 mt-0.5">
-            {title}
-          </h1>
+          <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 mt-0.5">{title}</h1>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {viewConfig.showConsumerChat && (
             <button
               type="button"
               onClick={() => setChatOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-semibold transition-colors"
             >
-              <MessageSquare className="w-3.5 h-3.5 text-brand-700" />
+              <MessageSquare className="w-3.5 h-3.5 text-emerald-600" />
               <span>Ask Assistant</span>
             </button>
           )}
@@ -478,9 +564,9 @@ export default function EnhancedScanView({
             <button
               type="button"
               onClick={() => setCompareOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 text-xs font-semibold transition-colors"
             >
-              <Globe2 className="w-3.5 h-3.5 text-blue-600" />
+              <Globe2 className="w-3.5 h-3.5 text-sky-600" />
               <span>Compare UK/EU</span>
             </button>
           )}
@@ -488,7 +574,7 @@ export default function EnhancedScanView({
             <button
               type="button"
               onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold shadow-sm transition-colors"
             >
               <Printer className="w-3.5 h-3.5" />
               <span>Export Preliminary Report</span>
@@ -508,23 +594,24 @@ export default function EnhancedScanView({
         <AntiCounterfeitShield
           assessment={antiCounterfeit}
           scanId={scanId}
+          qrPayloads={parsedQrItems}
           onRefresh={handleRefreshAntiCounterfeit}
         />
       )}
 
       {/* Inspector & Manufacturer Only: Offline Extraction Source & Raw OCR Transcript */}
       {viewConfig.showRawOcrEvidence && extractionSource === "offline_tesseract" && (
-        <div className="rounded-xl border border-amber-200 bg-gradient-to-r from-amber-50 to-orange-50 p-4 space-y-3 shadow-sm">
+        <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-3 shadow-sm">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-center gap-3">
-              <div className="w-8 h-8 rounded-lg bg-amber-100 border border-amber-200 flex items-center justify-center shrink-0">
+              <div className="w-8 h-8 rounded-lg bg-white border border-amber-200 flex items-center justify-center shrink-0">
                 <span className="text-lg">📡</span>
               </div>
               <div>
                 <span className="text-xs font-bold text-amber-900">
                   Auto-Offline Extraction — Local Tesseract OCR & Encoded Rules
                 </span>
-                <p className="text-[11px] text-amber-700 mt-0.5">
+                <p className="text-[11px] text-amber-800 mt-0.5">
                   Processed locally using Tesseract.js OCR and deterministic Legal Metrology rules.
                   Low-confidence or missing fields are flagged for manual review and auto-sync when online.
                 </p>
@@ -534,14 +621,14 @@ export default function EnhancedScanView({
               <button
                 type="button"
                 onClick={() => setShowRawOcr((v) => !v)}
-                className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-white/80 hover:bg-white text-amber-900 border border-amber-300 shrink-0"
+                className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100 text-amber-900 border border-amber-200 shrink-0 transition-colors"
               >
                 {showRawOcr ? "Hide Raw OCR" : "View Raw OCR"}
               </button>
             )}
           </div>
           {showRawOcr && rawOcrText && (
-            <pre className="text-[11px] font-mono bg-white/90 text-slate-800 p-3 rounded-lg border border-amber-200 max-h-56 overflow-auto whitespace-pre-wrap">
+            <pre className="text-[11px] font-mono bg-white text-slate-800 p-3 rounded-lg border border-amber-200 max-h-56 overflow-auto whitespace-pre-wrap">
               {rawOcrText}
             </pre>
           )}
@@ -556,41 +643,44 @@ export default function EnhancedScanView({
       {/* Scan Header Bar */}
       <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-mono uppercase bg-slate-100 text-slate-700 px-2 py-0.5 rounded font-bold">
               Scan ID: {scanId.substring(0, 8)}…
             </span>
             <span
-              className={`text-xs font-bold px-2.5 py-0.5 rounded-full border ${status === "completed"
-                  ? "bg-emerald-100 text-emerald-800 border-emerald-300"
+              className={`text-xs font-bold px-2.5 py-0.5 rounded-full border ${
+                status === "completed"
+                  ? "bg-emerald-50 text-emerald-700 border-emerald-200"
                   : status === "needs_review"
-                    ? "bg-amber-100 text-amber-800 border-amber-300"
+                    ? "bg-amber-50 text-amber-700 border-amber-200"
                     : status === "processing"
-                      ? "bg-blue-100 text-blue-800 border-blue-300 animate-pulse"
-                      : "bg-slate-100 text-slate-700 border-slate-300"
-                }`}
+                      ? "bg-sky-50 text-sky-700 border-sky-200 animate-pulse"
+                      : status === "failed"
+                        ? "bg-rose-50 text-rose-700 border-rose-200"
+                        : "bg-slate-100 text-slate-700 border-slate-200"
+              }`}
             >
               {status.toUpperCase()}
             </span>
             {scanType === "draft_label" ? (
-              <span className="text-xs font-bold px-2.5 py-0.5 rounded-full border bg-purple-100 text-purple-900 border-purple-300">
+              <span className="text-xs font-bold px-2.5 py-0.5 rounded-full border bg-indigo-50 text-indigo-700 border-indigo-200">
                 📐 Pre-Print Proof (1:1 Artwork)
               </span>
             ) : (
-              <span className="text-xs font-bold px-2.5 py-0.5 rounded-full border bg-slate-100 text-slate-700 border-slate-300">
+              <span className="text-xs font-bold px-2.5 py-0.5 rounded-full border bg-slate-100 text-slate-700 border-slate-200">
                 Commercial Pack Scan
               </span>
             )}
           </div>
           <p className="text-xs text-slate-500 mt-1">
             {canEdit
-              ? "You own this scan: click any field or missing value to correct and sync live."
-              : "Read-only inspection view (under inspector permissions)."}
+              ? "Click any field or bounding box to correct and sync live."
+              : "Read-only inspection view."}
           </p>
         </div>
 
         {saveMessage && (
-          <div className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 flex items-center gap-1.5 animate-in fade-in">
+          <div className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 flex items-center gap-1.5">
             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
             <span>{saveMessage}</span>
           </div>
@@ -600,57 +690,117 @@ export default function EnhancedScanView({
         <div className="flex sm:hidden w-full border-t border-slate-100 pt-3 gap-2">
           <button
             onClick={() => setActiveTabMobile("fields")}
-            className={`flex-1 py-1.5 text-xs font-bold rounded-lg ${activeTabMobile === "fields"
-                ? "bg-brand-700 text-white"
+            className={`flex-1 py-1.5 text-xs font-bold rounded-lg ${
+              activeTabMobile === "fields"
+                ? "bg-emerald-600 text-white"
                 : "bg-slate-100 text-slate-600"
-              }`}
+            }`}
           >
             Fields ({visibleFields.length})
           </button>
           <button
             onClick={() => setActiveTabMobile("canvas")}
-            className={`flex-1 py-1.5 text-xs font-bold rounded-lg ${activeTabMobile === "canvas"
-                ? "bg-brand-700 text-white"
+            className={`flex-1 py-1.5 text-xs font-bold rounded-lg ${
+              activeTabMobile === "canvas"
+                ? "bg-emerald-600 text-white"
                 : "bg-slate-100 text-slate-600"
-              }`}
+            }`}
           >
             Image Canvas ({photosList.length})
           </button>
         </div>
       </div>
 
-      {/* Main Split-Screen Workspace (Desktop: 2 Columns / Mobile: Tabbed) */}
+      {/* Main Split-Screen Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left Column: Interactive Image Canvas & Bounding Box Projection */}
+        {/* Left Column: Crisp Light Mode Image Canvas & Shrink-Wrapped Bounding Box Overlay */}
         <div
-          className={`lg:col-span-5 space-y-4 ${activeTabMobile === "fields" ? "hidden sm:block" : "block"
-            }`}
+          className={`lg:col-span-5 space-y-4 ${
+            activeTabMobile === "fields" ? "hidden sm:block" : "block"
+          }`}
         >
-          <div className="bg-slate-900 rounded-2xl p-4 text-white shadow-md border border-slate-800">
+          <div className="bg-white rounded-2xl p-4 text-slate-900 shadow-sm border border-slate-200">
             <div className="flex items-center justify-between mb-3">
-              <span className="text-xs font-bold flex items-center gap-1.5 text-slate-200">
-                <ImageIcon className="w-4 h-4 text-brand-400" />
+              <span className="text-xs font-bold flex items-center gap-1.5 text-slate-800">
+                <ImageIcon className="w-4 h-4 text-emerald-600" />
                 <span>Panel Image & Bounding Boxes</span>
               </span>
-              <span className="text-[11px] text-slate-400">
-                Panel: <strong>{currentPhoto?.panel || "Front"}</strong>
+              <span className="text-[11px] text-slate-500 capitalize">
+                Panel: <strong className="text-slate-800">{currentPhoto?.panel || "Front"}</strong>
               </span>
             </div>
 
-            {/* Interactive Image & Canvas Box */}
-            <div className="relative aspect-[3/4] w-full rounded-xl overflow-hidden bg-slate-950 border border-slate-800 flex items-center justify-center">
+            {/* Shrink-wrapped image container so percentage bboxes align pixel-accurately */}
+            <div className="w-full rounded-xl bg-slate-100 border border-slate-200 p-2.5 flex items-center justify-center min-h-[280px]">
               {currentPhoto?.url ? (
-                <img
-                  src={currentPhoto.url}
-                  alt={currentPhoto.panel}
-                  className="w-full h-full object-contain select-none"
-                />
+                <div className="relative inline-block max-w-full overflow-hidden rounded-lg">
+                  <img
+                    src={currentPhoto.url}
+                    alt={currentPhoto.panel}
+                    className="block max-h-[540px] w-auto max-w-full h-auto rounded-lg select-none shadow-sm"
+                  />
+
+                  {overlayFields.map((f) => {
+                    const rawBbox = f.bbox!;
+                    const x = Math.max(0, Math.min(99, rawBbox.x));
+                    const y = Math.max(0, Math.min(99, rawBbox.y));
+                    const w = Math.max(1, Math.min(100 - x, rawBbox.w));
+                    const h = Math.max(1, Math.min(100 - y, rawBbox.h));
+                    const isHighlighted = highlightedFieldKey === f.key;
+                    const pillHorizontal = x > 65 ? "right-0" : "left-0";
+                    const pillVertical = y < 8 ? "top-full mt-1" : "-top-5";
+
+                    return (
+                      <div
+                        key={f.id}
+                        onMouseEnter={() => setHighlightedFieldKey(f.key)}
+                        onMouseLeave={() => setHighlightedFieldKey(null)}
+                        onClick={() => {
+                          setHighlightedFieldKey(f.key);
+                          if (canEdit) {
+                            setEditingFieldId(f.id);
+                            setEditValue(f.value || "");
+                          }
+                        }}
+                        style={{
+                          left: `${x}%`,
+                          top: `${y}%`,
+                          width: `${w}%`,
+                          height: `${h}%`,
+                        }}
+                        className={`absolute cursor-pointer transition-all duration-200 rounded border-2 ${
+                          isHighlighted
+                            ? "border-emerald-600 bg-emerald-500/20 ring-4 ring-emerald-500/30 z-20 bbox-active"
+                            : f.status === "missing"
+                              ? "border-rose-500 bg-rose-500/15 z-10"
+                              : f.status === "uncertain"
+                                ? "border-amber-500 bg-amber-400/15 z-10"
+                                : "border-emerald-500/60 bg-emerald-500/10 hover:border-emerald-600 z-0"
+                        }`}
+                      >
+                        <span
+                          className={`absolute ${pillHorizontal} ${pillVertical} whitespace-nowrap pointer-events-none text-[9px] font-mono font-bold px-1.5 py-0.5 rounded shadow-sm leading-none ${
+                            isHighlighted
+                              ? "bg-emerald-600 text-white"
+                              : f.status === "missing"
+                                ? "bg-rose-600 text-white"
+                                : f.status === "uncertain"
+                                  ? "bg-amber-500 text-white"
+                                  : "bg-slate-900/85 text-white"
+                          }`}
+                        >
+                          {f.key}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
               ) : (
-                <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center text-slate-500 bg-gradient-to-b from-slate-900 to-slate-950">
-                  <div className="w-16 h-16 rounded-2xl bg-slate-800/80 border border-slate-700 flex items-center justify-center mb-3 text-slate-400">
+                <div className="w-full py-16 flex flex-col items-center justify-center text-center text-slate-500">
+                  <div className="w-16 h-16 rounded-2xl bg-white border border-slate-200 flex items-center justify-center mb-3 text-slate-400 shadow-sm">
                     <ImageIcon className="w-8 h-8" />
                   </div>
-                  <span className="text-sm font-semibold text-slate-300">
+                  <span className="text-sm font-semibold text-slate-700">
                     {currentPhoto?.panel?.toUpperCase() || "PACKAGE PANEL"}
                   </span>
                   <span className="text-xs text-slate-500 mt-1">
@@ -658,53 +808,6 @@ export default function EnhancedScanView({
                   </span>
                 </div>
               )}
-
-              {/* Bounding Box Overlays - only rendered if returned by the vision model */}
-              {visibleFields.map((f) => {
-                const bbox = f.bbox;
-                if (!bbox) return null;
-                const isHighlighted = highlightedFieldKey === f.key;
-
-                return (
-                  <div
-                    key={f.id}
-                    onMouseEnter={() => setHighlightedFieldKey(f.key)}
-                    onMouseLeave={() => setHighlightedFieldKey(null)}
-                    onClick={() => {
-                      setHighlightedFieldKey(f.key);
-                      setEditingFieldId(f.id);
-                      setEditValue(f.value || "");
-                    }}
-                    style={{
-                      left: `${bbox.x}%`,
-                      top: `${bbox.y}%`,
-                      width: `${bbox.w}%`,
-                      height: `${bbox.h}%`,
-                    }}
-                    className={`absolute cursor-pointer transition-all duration-200 rounded border-2 flex items-start justify-start p-1 ${isHighlighted
-                        ? "border-emerald-400 bg-emerald-500/25 ring-4 ring-emerald-400/40 z-20 bbox-active"
-                        : f.status === "missing"
-                          ? "border-rose-500 bg-rose-500/15 z-10"
-                          : f.status === "uncertain"
-                            ? "border-amber-400 bg-amber-400/15 z-10"
-                            : "border-brand-500/60 bg-brand-500/10 hover:border-brand-400 z-0"
-                      }`}
-                  >
-                    <span
-                      className={`text-[9px] font-mono font-bold px-1 rounded shadow-sm leading-none ${isHighlighted
-                          ? "bg-emerald-600 text-white"
-                          : f.status === "missing"
-                            ? "bg-rose-600 text-white"
-                            : f.status === "uncertain"
-                              ? "bg-amber-500 text-slate-900"
-                              : "bg-slate-900/90 text-white"
-                        }`}
-                    >
-                      {f.key}
-                    </span>
-                  </div>
-                );
-              })}
             </div>
 
             {/* Thumbnail Switcher for Multiple Panels */}
@@ -714,10 +817,11 @@ export default function EnhancedScanView({
                   <button
                     key={p.id}
                     onClick={() => setActivePanelIndex(idx)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all ${activePanelIndex === idx
-                        ? "bg-brand-700 text-white border-brand-500 shadow-sm"
-                        : "bg-slate-800 text-slate-400 border-slate-700 hover:text-white"
-                      }`}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border capitalize transition-all ${
+                      activePanelIndex === idx
+                        ? "bg-emerald-600 text-white border-emerald-600 shadow-sm"
+                        : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100 hover:text-slate-900"
+                    }`}
                   >
                     {p.panel}
                   </button>
@@ -725,12 +829,14 @@ export default function EnhancedScanView({
               </div>
             )}
 
-            <div className="mt-3 pt-3 border-t border-slate-800 text-[11px] text-slate-400 flex items-center justify-between">
+            <div className="mt-3 pt-3 border-t border-slate-200 text-[11px] text-slate-500 flex items-center justify-between">
               <span className="flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                {fields.some((f) => f.bbox)
-                  ? "Hover any field card to project its bounding box."
-                  : "Bounding box overlays appear when coordinates are detected."}
+                <span className="w-2 h-2 rounded-full bg-emerald-600" />
+                {overlayFields.length > 0
+                  ? `Showing ${overlayFields.length} bounding box${overlayFields.length > 1 ? "es" : ""} on ${activePanel} panel.`
+                  : fields.some((f) => f.bbox)
+                    ? "Select the matching panel tab to view its bounding boxes."
+                    : "Bounding box overlays appear when coordinates are detected."}
               </span>
             </div>
           </div>
@@ -738,8 +844,9 @@ export default function EnhancedScanView({
 
         {/* Right Column: Extracted Fields Review & Inline Live Correction */}
         <div
-          className={`lg:col-span-7 space-y-4 ${activeTabMobile === "canvas" ? "hidden sm:block" : "block"
-            }`}
+          className={`lg:col-span-7 space-y-4 ${
+            activeTabMobile === "canvas" ? "hidden sm:block" : "block"
+          }`}
         >
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
             <div className="p-4 border-b border-slate-200 flex items-center justify-between">
@@ -757,15 +864,15 @@ export default function EnhancedScanView({
                     : "Traceable OCR evidence. Every correction updates verification status and audit trails."}
                 </p>
               </div>
-              <span className="text-xs font-bold text-slate-600 bg-slate-100 px-2.5 py-1 rounded-full">
+              <span className="text-xs font-bold text-slate-700 bg-slate-100 px-2.5 py-1 rounded-full">
                 {visibleFields.length} Fields
               </span>
             </div>
 
             {visibleFields.length === 0 ? (
               <div className="p-6 sm:p-8 text-center space-y-4">
-                <div className="w-12 h-12 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center mx-auto">
-                  <AlertTriangle className="w-6 h-6 text-amber-600" />
+                <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center mx-auto">
+                  <AlertTriangle className="w-6 h-6" />
                 </div>
                 <div>
                   <h3 className="text-sm font-bold text-slate-900">
@@ -773,22 +880,28 @@ export default function EnhancedScanView({
                       ? "Critical Pre-Print Blocker: No Statutory Text Detected"
                       : "No Packaging Declarations Detected"}
                   </h3>
-                  <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
+                  <p className="text-xs text-slate-600 mt-1 max-w-md mx-auto">
                     {scanType === "draft_label"
-                      ? "Gemini Vision OCR found no readable typography or statutory text on this artwork proof. Printing cylinders/plates cannot be engraved without mandatory FSSAI & Legal Metrology declarations."
+                      ? "Vision OCR found no readable typography or statutory text on this artwork proof. Printing plates cannot be engraved without mandatory FSSAI & Legal Metrology declarations."
                       : "The vision model did not detect any readable mandatory declaration labels in the uploaded images."}
                   </p>
                 </div>
 
                 {scanType === "draft_label" && (
-                  <div className="bg-amber-50/80 border border-amber-200 rounded-xl p-4 text-left text-xs space-y-2 max-w-lg mx-auto">
+                  <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-left text-xs space-y-2 max-w-lg mx-auto">
                     <span className="font-bold text-amber-900 flex items-center gap-1.5">
                       <span>🛠️ Pre-Press Checklist for Designers:</span>
                     </span>
                     <ul className="list-disc pl-4 space-y-1 text-amber-800 text-[11px] leading-relaxed">
-                      <li><strong>Hidden Typography Layer:</strong> Check if your typography or statutory text layer was hidden in Adobe Illustrator / InDesign prior to PDF export.</li>
-                      <li><strong>Blank Substrate or Dieline:</strong> If this is a blank cutting guide / dieline proof, embed the copy before running compliance audits.</li>
-                      <li><strong>Online Overprint Fields:</strong> Even if MRP, Batch No, and MFD are printed dynamically via thermal transfer (TTO), the artwork proof must include statutory static headers (e.g. <em>&quot;MRP Rs. (incl. of all taxes):&quot;</em>).</li>
+                      <li>
+                        <strong>Hidden Typography Layer:</strong> Check if your typography or statutory text layer was hidden in Adobe Illustrator / InDesign prior to PDF export.
+                      </li>
+                      <li>
+                        <strong>Blank Substrate or Dieline:</strong> If this is a blank cutting guide / dieline proof, embed the copy before running compliance audits.
+                      </li>
+                      <li>
+                        <strong>Online Overprint Fields:</strong> Include statutory static headers (e.g. <em>&quot;MRP Rs. (incl. of all taxes):&quot;</em>) even when MRP/Batch/MFD are thermal overprinted.
+                      </li>
                     </ul>
                   </div>
                 )}
@@ -804,46 +917,45 @@ export default function EnhancedScanView({
                       key={f.id}
                       onMouseEnter={() => setHighlightedFieldKey(f.key)}
                       onMouseLeave={() => setHighlightedFieldKey(null)}
-                      className={`p-4 transition-all ${isHighlighted
-                          ? "bg-brand-50/70 border-l-4 border-l-brand-600"
-                          : "hover:bg-slate-50/80 border-l-4 border-l-transparent"
-                        }`}
+                      className={`p-4 transition-all duration-150 ${
+                        isHighlighted
+                          ? "bg-emerald-50/70 border-l-4 border-l-emerald-600"
+                          : "hover:bg-slate-50 border-l-4 border-l-transparent"
+                      }`}
                     >
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                         <div className="space-y-1">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="font-mono text-xs font-bold text-slate-800">
                               {f.key}
                             </span>
 
-                            {/* Status tag */}
                             {f.status === "ok" && (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
                                 <CheckCircle2 className="w-3 h-3 text-emerald-600" />
                                 Confirmed
                               </span>
                             )}
                             {f.status === "uncertain" && (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300">
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200">
                                 <AlertTriangle className="w-3 h-3 text-amber-600" />
                                 Needs Verification
                               </span>
                             )}
                             {f.status === "missing" && (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-900 border border-rose-300">
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200">
                                 <XCircle className="w-3 h-3 text-rose-600" />
                                 Missing on Pack
                               </span>
                             )}
 
                             {f.confidence != null && (
-                              <span className="text-[11px] text-slate-400 font-mono">
+                              <span className="text-[11px] text-slate-500 font-mono">
                                 {Math.round(f.confidence * 100)}% conf.
                               </span>
                             )}
                           </div>
 
-                          {/* Value Display or Inline Edit Form */}
                           {isEditing ? (
                             <div className="flex items-center gap-2 mt-2">
                               <input
@@ -855,19 +967,19 @@ export default function EnhancedScanView({
                                   if (e.key === "Enter") saveField(f, editValue);
                                   if (e.key === "Escape") setEditingFieldId(null);
                                 }}
-                                className="text-sm font-bold text-slate-950 border-2 border-brand-500 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-brand-600 w-full max-w-sm bg-white placeholder:text-slate-400 shadow-sm"
+                                className="text-sm font-semibold text-slate-900 border-2 border-emerald-600 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-emerald-600 w-full max-w-sm bg-white placeholder:text-slate-400"
                                 placeholder="Type correct value..."
                               />
                               <button
                                 onClick={() => saveField(f, editValue)}
-                                className="px-3 py-1.5 rounded-lg bg-brand-700 hover:bg-brand-800 text-white text-xs font-bold flex items-center gap-1 shadow-sm"
+                                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1 shadow-sm"
                               >
                                 <Save className="w-3.5 h-3.5" />
                                 <span>Save</span>
                               </button>
                               <button
                                 onClick={() => setEditingFieldId(null)}
-                                className="px-2.5 py-1.5 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-semibold"
+                                className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold"
                               >
                                 Cancel
                               </button>
@@ -875,10 +987,11 @@ export default function EnhancedScanView({
                           ) : (
                             <div className="flex items-baseline gap-2">
                               <span
-                                className={`text-sm ${f.value
-                                    ? "font-bold text-slate-900"
+                                className={`text-sm ${
+                                  f.value
+                                    ? "font-semibold text-slate-900"
                                     : "italic text-rose-600 font-medium"
-                                  }`}
+                                }`}
                               >
                                 {f.value ?? "Unreadable / Missing value"}
                               </span>
@@ -891,14 +1004,13 @@ export default function EnhancedScanView({
                           )}
                         </div>
 
-                        {/* Inline Edit Trigger */}
                         {canEdit && !isEditing && (
                           <button
                             onClick={() => {
                               setEditingFieldId(f.id);
                               setEditValue(f.value || "");
                             }}
-                            className="text-xs font-semibold px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-white bg-slate-50 text-slate-700 hover:text-brand-800 hover:border-brand-500 transition-all self-start sm:self-center"
+                            className="text-xs font-semibold px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-white bg-slate-50 text-slate-700 hover:text-emerald-700 hover:border-emerald-300 transition-all self-start sm:self-center"
                           >
                             {f.value ? "Edit Value" : "Enter Missing Value"}
                           </button>
@@ -924,7 +1036,7 @@ export default function EnhancedScanView({
                 />
               ) : (
                 <div className="bg-white rounded-xl border border-slate-200 p-6 text-center shadow-sm">
-                  <p className="text-sm text-slate-500 font-medium">
+                  <p className="text-sm text-slate-600 font-medium">
                     No nutritional values declared or detected on scanned panels.
                   </p>
                 </div>
@@ -952,11 +1064,12 @@ export default function EnhancedScanView({
         </div>
       </div>
 
-      {/* Consumer-Only Drawers (never mounted for Inspector or Manufacturer) */}
+      {/* Consumer-Only Drawers */}
       {viewConfig.showConsumerChat && (
         <CustomerChatDrawer
           scanId={scanId}
           productName={title}
+          fields={fields}
           isOpen={chatOpen}
           onClose={() => setChatOpen(false)}
         />
@@ -965,6 +1078,8 @@ export default function EnhancedScanView({
       {viewConfig.showInternationalComparison && (
         <InternationalComparison
           scanId={scanId}
+          fields={fields}
+          productTitle={title}
           isOpen={compareOpen}
           onClose={() => setCompareOpen(false)}
         />

@@ -73,21 +73,31 @@ export async function getPhotosFromIndexedDB(
   }
 }
 
-/** Prunes old scans from localStorage to prevent QuotaExceededError */
+/** Prunes oldest scans from localStorage (sorted by createdAt ascending) to prevent QuotaExceededError */
 export function pruneLocalStorage(currentScanId?: string): void {
   if (typeof window === "undefined") return;
   try {
-    const keys: string[] = [];
+    const entries: { key: string; createdAtMs: number }[] = [];
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
-      if (k && k.startsWith("labellens_scan_") && k !== `labellens_scan_${currentScanId}`) {
-        keys.push(k);
+      if (k && k.startsWith("labellens_scan_") && k !== "labellens_scan_list" && k !== `labellens_scan_${currentScanId}`) {
+        let createdAtMs = 0;
+        try {
+          const raw = localStorage.getItem(k);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            const t = Date.parse(parsed?.createdAt || "");
+            if (Number.isFinite(t)) createdAtMs = t;
+          }
+        } catch {}
+        entries.push({ key: k, createdAtMs });
       }
     }
-    // Keep at most 3 historical scan records in localStorage
-    if (keys.length > 3) {
-      for (const k of keys.slice(0, keys.length - 3)) {
-        localStorage.removeItem(k);
+    // Sort oldest first so newest scans are preserved
+    entries.sort((a, b) => a.createdAtMs - b.createdAtMs);
+    if (entries.length > 3) {
+      for (const item of entries.slice(0, entries.length - 3)) {
+        localStorage.removeItem(item.key);
       }
     }
   } catch (e) {

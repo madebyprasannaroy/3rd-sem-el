@@ -5,6 +5,8 @@
  * spelling anomalies (typosquats), unauthorized geo-diversions, and statutory licensing discrepancies.
  */
 
+import { canonicalizeFieldKey, validateGs1BarcodeChecksum } from "./fieldCanonical";
+
 export type FlagSeverity = "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
 
 export type CounterfeitVerdict = "AUTHENTIC" | "SUSPECTED_FAKE" | "CRITICAL_COUNTERFEIT_RISK";
@@ -103,7 +105,7 @@ export const DEFAULT_MASTER_TEMPLATES: MasterTemplate[] = [
         "Potato (83%), Edible Vegetable Oil, Seasoning [Sugar, Iodised Salt, Milk Solids (1.2%), Spices and Condiments, Maltodextrin, Flavour (Natural and Nature Identical Flavouring Substances), Cheese Powder (0.3%), Hydrolysed Vegetable Protein, Flavour Enhancers (627, 631), Edible Vegetable Oil (Palm, Coconut)]",
       energy_kcal: "537",
       protein_g: "6.7",
-      carbohydrate_g: "53",
+      carbohydrates_g: "53",
       total_sugar_g: "3.4",
       added_sugar_g: "2.1",
       total_fat_g: "33.1",
@@ -150,31 +152,25 @@ export function stringSimilarity(a: string, b: string): number {
 }
 
 /**
- * Validates EAN-13 / UPC Barcode format and checks against Master Template.
+ * Validates EAN-13 / UPC-A / EAN-8 Barcode format (GS1 modulo-10 checksum) and checks against Master Template.
  */
 export function verifyBarcode(
   scannedBarcode: string | null | undefined,
   template?: MasterTemplate
 ): AnomalyFlag | null {
   if (!scannedBarcode || scannedBarcode.trim() === "") return null;
-  const clean = scannedBarcode.replace(/[^0-9]/g, "");
+  const check = validateGs1BarcodeChecksum(scannedBarcode);
+  const clean = check.digits;
 
-  // EAN-13 Checksum verification
-  if (clean.length === 13) {
-    let sum = 0;
-    for (let i = 0; i < 12; i++) {
-      sum += parseInt(clean[i], 10) * (i % 2 === 0 ? 1 : 3);
-    }
-    const checkDigit = (10 - (sum % 10)) % 10;
-    if (checkDigit !== parseInt(clean[12], 10)) {
-      return {
-        code: "INVALID_BARCODE_CHECKSUM",
-        severity: "CRITICAL",
-        description: "Scanned EAN-13 barcode has an invalid mathematical checksum digit (indicative of forged barcode artwork).",
-        expected: `Valid GS1 EAN-13 checksum (expected digit ${checkDigit})`,
-        detected: `Invalid check digit ${clean[12]} in barcode ${clean}`,
-      };
-    }
+  // GS1 Checksum verification for EAN-13, UPC-A, and EAN-8
+  if (check.format && !check.valid) {
+    return {
+      code: "INVALID_BARCODE_CHECKSUM",
+      severity: "CRITICAL",
+      description: `Scanned ${check.format} barcode has an invalid mathematical checksum digit (indicative of forged barcode artwork).`,
+      expected: `Valid GS1 ${check.format} checksum (expected digit ${check.expectedCheckDigit})`,
+      detected: `Invalid check digit ${clean[clean.length - 1]} in barcode ${clean}`,
+    };
   }
 
   // Cross-reference with template if known
@@ -233,13 +229,12 @@ export function verifyFssaiLicense(
 }
 
 /**
- * Validates presence of statutory batch / lot coding on packaging.
- * Batch numbers vary across production runs/items; this verifies that an identifiable batch/lot is present.
- * If batch number is not found, it returns an invalid anomaly flag.
+ * Validates presence and optional regex format of statutory batch / lot coding on packaging.
+ * When `template.allowed_batch_regex` is configured, enforces that the scanned batch matches it.
  */
 export function verifyBatchNumber(
   scannedBatch: string | null | undefined,
-  _template?: MasterTemplate
+  template?: MasterTemplate
 ): AnomalyFlag | null {
   if (!scannedBatch || scannedBatch.trim() === "") {
     return {
@@ -247,9 +242,29 @@ export function verifyBatchNumber(
       severity: "HIGH",
       description:
         "Mandatory statutory batch / lot number is missing from the packaging. Under FSSAI & Legal Metrology rules, all commercial packaged food products must declare an identifiable batch or lot number.",
-      expected: "Legible batch or lot number (e.g. B.No. / Lot / Inkjet code)",
+      expected: template?.allowed_batch_regex
+        ? `Pattern matching ${template.allowed_batch_regex}`
+        : "Legible batch or lot number (e.g. B.No. / Lot / Inkjet code)",
       detected: "Not found",
     };
+  }
+
+  const trimmed = scannedBatch.trim();
+  if (template?.allowed_batch_regex && template.allowed_batch_regex.trim()) {
+    try {
+      const regex = new RegExp(template.allowed_batch_regex.trim());
+      if (!regex.test(trimmed)) {
+        return {
+          code: "BATCH_FORMAT_MISMATCH",
+          severity: "HIGH",
+          description: `Batch code '${trimmed}' does not match the authorized plant/SKU batch pattern for ${template.brand_name} ${template.product_name}.`,
+          expected: template.allowed_batch_regex,
+          detected: trimmed,
+        };
+      }
+    } catch {
+      // Ignore malformed regex stored in custom template rather than crashing evaluation
+    }
   }
 
   return null;
@@ -384,6 +399,26 @@ export function verifyGoldenFields(
     }
   }
 
+  // Check Carbohydrates (normalize carbohydrates_g / carbohydrate_g)
+  const goldenCarbs =
+    template.golden_extracted_fields["carbohydrates_g"] ??
+    template.golden_extracted_fields["carbohydrate_g"];
+  const detectedCarbs =
+    fieldMap.get("carbohydrates_g") ?? fieldMap.get("carbohydrate_g");
+  if (goldenCarbs && detectedCarbs) {
+    const gNum = parseFloat(goldenCarbs.replace(/[^\d.]/g, ""));
+    const dNum = parseFloat(detectedCarbs.replace(/[^\d.]/g, ""));
+    if (Number.isFinite(gNum) && Number.isFinite(dNum) && Math.abs(gNum - dNum) > Math.max(5, gNum * 0.25)) {
+      flags.push({
+        code: "CARBOHYDRATE_DISCREPANCY",
+        severity: "MEDIUM",
+        description: "Declared carbohydrate value diverges significantly from canonical master specification.",
+        expected: `${goldenCarbs} g`,
+        detected: `${detectedCarbs} g`,
+      });
+    }
+  }
+
   return flags;
 }
 
@@ -400,6 +435,7 @@ export function evaluateAntiCounterfeit(
   for (const f of extractedFields) {
     if (f.key && f.value) {
       fieldMap.set(f.key.toLowerCase().trim(), f.value.trim());
+      fieldMap.set(canonicalizeFieldKey(f.key).toLowerCase(), f.value.trim());
     }
   }
 
@@ -537,8 +573,8 @@ export function evaluateAntiCounterfeit(
         brandDetails = `Verified authentic trademark: ${matchedTemplate.brand_name}`;
       }
     } else {
-      brandStatus = "passed";
-      brandDetails = `Verified authentic trademark: ${matchedTemplate.brand_name} (correlated with master product standard)`;
+      brandStatus = "not_checked";
+      brandDetails = `Brand name not detected on packaging; matched ${matchedTemplate.brand_name} via barcode/product spec.`;
     }
   }
 
@@ -558,22 +594,23 @@ export function evaluateAntiCounterfeit(
   // C. Barcode Check
   if (detectedBarcode) {
     const barcodeFlag = verifyBarcode(detectedBarcode, matchedTemplate);
+    const checkFmt = validateGs1BarcodeChecksum(detectedBarcode).format || "GS1";
     if (barcodeFlag) {
       flags.push(barcodeFlag);
       barcodeStatus = "failed";
       barcodeDetails = barcodeFlag.description;
     } else {
       barcodeStatus = "passed";
-      barcodeDetails = `Valid GS1 EAN-13 barcode: ${detectedBarcode}`;
+      barcodeDetails = `Valid ${checkFmt} barcode: ${detectedBarcode}`;
     }
   }
 
-  // D. Batch Number Statutory Check: verify product has an identifiable batch number
-  const batchFlag = verifyBatchNumber(detectedBatch);
+  // D. Batch Number Statutory Check: verify presence & template regex pattern
+  const batchFlag = verifyBatchNumber(detectedBatch, matchedTemplate);
   if (batchFlag) {
     flags.push(batchFlag);
     batchStatus = "failed";
-    batchDetails = "Invalid: Mandatory statutory batch / lot number was not found on the packaging.";
+    batchDetails = batchFlag.description;
   } else {
     batchStatus = "passed";
     batchDetails = `Valid: Identifiable statutory batch number declared ('${detectedBatch.trim()}').`;

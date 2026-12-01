@@ -11,6 +11,8 @@
  * compliance determinations under the Legal Metrology Act, 2009.
  */
 
+import { canonicalizeFieldKey } from "../fieldCanonical";
+
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 export type RuleStatus = "PASS" | "FAIL" | "NEEDS_REVIEW" | "NOT_APPLICABLE";
@@ -79,8 +81,13 @@ const PROHIBITED_QUALIFIERS = [
 // ─── Helper Functions ─────────────────────────────────────────────────────────
 
 function findField(fields: FieldInput[], ...keys: string[]): FieldInput | undefined {
-  const normalised = keys.map((k) => k.toLowerCase());
-  return fields.find((f) => normalised.includes(f.key.toLowerCase()));
+  const normalised = new Set(keys.map((k) => canonicalizeFieldKey(k).toLowerCase()));
+  const rawNormalised = new Set(keys.map((k) => k.toLowerCase()));
+  return fields.find((f) => {
+    const raw = f.key.toLowerCase();
+    const canon = canonicalizeFieldKey(f.key).toLowerCase();
+    return rawNormalised.has(raw) || normalised.has(canon);
+  });
 }
 
 function fieldValue(fields: FieldInput[], ...keys: string[]): string | null {
@@ -97,8 +104,19 @@ function isLowConfidence(field: FieldInput | undefined): boolean {
 // ─── Individual Rule Checks ───────────────────────────────────────────────────
 
 function checkManufacturerName(fields: FieldInput[]): RuleFinding {
-  const val = fieldValue(fields, "manufacturer_address", "manufacturer", "packer", "importer");
-  const field = findField(fields, "manufacturer_address", "manufacturer", "packer", "importer");
+  const keys = [
+    "manufacturer_address",
+    "manufacturer_name",
+    "manufacturer",
+    "packer_address",
+    "packer_name",
+    "packer",
+    "importer_address",
+    "importer_name",
+    "importer",
+  ];
+  const val = fieldValue(fields, ...keys);
+  const field = findField(fields, ...keys);
 
   if (!val) {
     return {
@@ -152,6 +170,7 @@ function checkManufacturerName(fields: FieldInput[]): RuleFinding {
 
 function checkCustomerCare(fields: FieldInput[]): RuleFinding {
   const val = fieldValue(fields, "customer_care", "consumer_care", "consumer_complaints");
+  const field = findField(fields, "customer_care", "consumer_care", "consumer_complaints");
 
   if (!val) {
     return {
@@ -163,6 +182,18 @@ function checkCustomerCare(fields: FieldInput[]): RuleFinding {
         "Customer care or consumer complaints contact not detected. Where applicable, " +
         "Rule 5(e) requires a customer care email, phone, or address.",
       checkedValue: null,
+    };
+  }
+
+  if (isLowConfidence(field)) {
+    return {
+      ruleId: "LM-PC-R5-CC",
+      ruleTitle: "Customer Care / Consumer Complaints Contact",
+      legalSource: "Legal Metrology (PC) Rules 2011, Rule 5(e)",
+      status: "NEEDS_REVIEW",
+      reason:
+        "Customer care contact was detected but OCR confidence is low. Manual verification recommended.",
+      checkedValue: val,
     };
   }
 
@@ -326,10 +357,12 @@ function checkDateOfManufacture(fields: FieldInput[]): RuleFinding {
     };
   }
 
-  // Check it has at least month+year indicators
+  // Check it has valid month (01-12) and year indicators (avoids matching generic "10-20" or "1.5")
   const hasMonthYear =
-    /\d{1,2}[\s/.\-]\d{2,4}/.test(val) ||
-    /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\s+\d{2,4}/i.test(val);
+    /\b(?:0?[1-9]|1[0-2])\/(?:(?:19|20)\d{2}|[2-4]\d)\b/.test(val) ||
+    /\b(?:0?[1-9]|1[0-2])[\s.\-](?:19|20)\d{2}\b/.test(val) ||
+    /\b(?:0?[1-9]|[12]\d|3[01])[\/.\-](?:0?[1-9]|1[0-2])[\/.\-](?:(?:19|20)\d{2}|\d{2})\b/.test(val) ||
+    /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*[\s,.\-]+(?:(?:19|20)\d{2}|[2-4]\d)\b/i.test(val);
 
   if (!hasMonthYear) {
     return {
@@ -383,8 +416,13 @@ function checkMRP(fields: FieldInput[], extraRawText?: string): RuleFinding {
   }
 
   // Check for "incl. of all taxes" or equivalent wording nearby
-  // Search both extracted field values and optional full OCR text
-  const rawText = [extraRawText || "", ...fields.map((f) => f.value || "")].join(" ");
+  // Deduplicate mrp field vs extraRawText and exclude unit_sale_price fields to prevent false-positive conflicts
+  const relevantFieldText = fields
+    .filter((f) => !/^(unit_sale_price|usp|unit_price)$/i.test(f.key))
+    .map((f) => f.value || "")
+    .join(" ");
+  const rawText = [extraRawText || "", relevantFieldText].join(" ");
+  const sanitizedForMrp = rawText.replace(/(?:UNIT\s*SALE\s*PRICE|USP)[^\n]*/gi, " ");
   const hasInclTax =
     /incl(?:usive)?\.?\s*(?:of\s*)?all\s*tax/i.test(rawText) ||
     /inclusive\s+of\s+all\s+taxes/i.test(rawText) ||
@@ -402,15 +440,16 @@ function checkMRP(fields: FieldInput[], extraRawText?: string): RuleFinding {
   }
 
   // Check for conflicting MRP strings (potential tampering / over-stickering cues)
-  const mrpMatches = rawText.match(
+  const mrpMatches = sanitizedForMrp.match(
     /(?:MRP|M\.R\.P|Maximum\s+Retail\s+Price)[:\s]*[₹Rs.INR\s]*(\d+[\d.,]*)/gi
   );
   if (mrpMatches && mrpMatches.length > 1) {
-    // Extract numeric values
-    const prices = mrpMatches.map((m) => {
-      const num = m.match(/(\d+[\d.,]*)/);
-      return num ? parseFloat(num[1].replace(/,/g, "")) : 0;
-    });
+    const prices = mrpMatches
+      .map((m) => {
+        const num = m.match(/(\d+(?:\.\d+)?)/);
+        return num ? parseFloat(num[1].replace(/,/g, "")) : NaN;
+      })
+      .filter((n) => Number.isFinite(n) && n > 0);
     const unique = [...new Set(prices)];
     if (unique.length > 1) {
       findings.push(

@@ -6,6 +6,7 @@
  */
 
 import type { Role } from "./roles";
+import { canonicalizeFieldKey } from "./fieldCanonical";
 
 export type PortalPath = "/consumer" | "/manufacturer" | "/inspector";
 
@@ -162,6 +163,7 @@ const CONSUMER_FIELD_KEYS = new Set([
   "vitamin_d",
   "iron",
   "calcium",
+  "qr_code_data",
 ]);
 
 /** Keys belonging to Inspector Rule Verification & Legal Metrology Evidence */
@@ -170,10 +172,16 @@ const INSPECTOR_EVIDENCE_KEYS = new Set([
   "commodity_name",
   "generic_name",
   "brand",
+  "manufacturer_name",
   "manufacturer_address",
   "manufacturer",
+  "packer_name",
+  "packer_address",
   "packer",
+  "importer_name",
+  "importer_address",
   "importer",
+  "country_of_origin",
   "customer_care",
   "consumer_care",
   "consumer_complaints",
@@ -197,8 +205,12 @@ const INSPECTOR_EVIDENCE_KEYS = new Set([
   "use_by",
   "expiry",
   "fssai_license",
+  "unit_fssai_license_n3",
   "batch_number",
   "barcode",
+  "qr_code_data",
+  "veg_non_veg",
+  "category",
   "ingredients",
   "allergens",
 ]);
@@ -212,7 +224,7 @@ const INSPECTOR_EVIDENCE_KEYS = new Set([
 export function projectScanFieldsForRole<T extends { key: string }>(fields: T[], role: Role): T[] {
   if (role === "customer") {
     return fields.filter((f) => {
-      const k = f.key.toLowerCase();
+      const k = canonicalizeFieldKey(f.key).toLowerCase();
       return (
         CONSUMER_FIELD_KEYS.has(k) ||
         k.includes("sugar") ||
@@ -228,7 +240,11 @@ export function projectScanFieldsForRole<T extends { key: string }>(fields: T[],
   }
 
   if (role === "inspector") {
-    return fields.filter((f) => INSPECTOR_EVIDENCE_KEYS.has(f.key.toLowerCase()));
+    return fields.filter((f) => {
+      const rawLower = f.key.toLowerCase();
+      const canonicalLower = canonicalizeFieldKey(f.key).toLowerCase();
+      return INSPECTOR_EVIDENCE_KEYS.has(rawLower) || INSPECTOR_EVIDENCE_KEYS.has(canonicalLower);
+    });
   }
 
   // manufacturer sees full pre-print label declaration fields

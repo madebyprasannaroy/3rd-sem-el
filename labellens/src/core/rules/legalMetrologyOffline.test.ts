@@ -61,5 +61,23 @@ describe("runLegalMetrologyChecks (Legal Metrology PC Rules 2011)", () => {
     expect(mfgFinding?.status).toBe("FAIL");
     expect(uspFinding?.status).toBe("NOT_APPLICABLE");
   });
+
+  it("rejects non-date numeric ranges like '10-20' in date_of_manufacture and avoids false MRP conflict from USP", () => {
+    const fields: FieldInput[] = [
+      { key: "date_of_manufacture", value: "10-20", confidence: 0.9, status: "ok" },
+      { key: "mrp", value: "MRP ₹25.00 incl. of all taxes", confidence: 0.95, status: "ok" },
+      { key: "unit_sale_price", value: "MRP Rs. 0.43 per g", confidence: 0.9, status: "ok" },
+      { key: "customer_care", value: "1800-22-4020", confidence: 0.4, status: "uncertain" },
+    ];
+
+    const report = runLegalMetrologyChecks(fields, "MRP Rs. 25.00 incl. of all taxes");
+    const dateFinding = report.findings.find((f) => f.ruleId === "LM-PC-R6-DATE");
+    const mrpFinding = report.findings.find((f) => f.ruleId === "LM-PC-R6-MRP");
+    const ccFinding = report.findings.find((f) => f.ruleId === "LM-PC-R5-CC");
+
+    expect(dateFinding?.status).toBe("NEEDS_REVIEW");
+    expect(mrpFinding?.status).toBe("PASS");
+    expect(ccFinding?.status).toBe("NEEDS_REVIEW");
+  });
 });
 

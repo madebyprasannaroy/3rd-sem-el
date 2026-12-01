@@ -3,9 +3,10 @@
  *
  * Seamlessly routes extraction scans to:
  *   • Online Engine  — when backend is reachable
- *   • Local Offline Engine — when navigator is offline, network errors, or timeout
+ *   • Local Offline Engine — when navigator is offline, network errors, timeout, or 502/503/504 gateway outages
  *
- * Zero manual mode toggle required. Passive status pill keeps the inspector informed.
+ * HTTP 4xx and 500 application/API errors are returned normally so callers
+ * can surface real validation, auth, or API-key failures instead of masking them as offline.
  */
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -13,13 +14,9 @@
 export type ConnectivityStatus = "online" | "offline" | "checking";
 
 export interface TransportState {
-  /** Current resolved connectivity status */
   status: ConnectivityStatus;
-  /** Human-readable label for the status pill */
   label: string;
-  /** Whether the last online extraction attempt failed and we fell back */
   fellBackToOffline: boolean;
-  /** Timestamp of last successful connectivity check */
   lastCheckedAt: number | null;
 }
 
@@ -27,22 +24,18 @@ type Listener = (state: TransportState) => void;
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
-/** Lightweight health-check timeout — if the backend doesn't answer in 4s, treat as offline */
-const HEALTH_CHECK_TIMEOUT_MS = 4_000;
-
-/** How often to re-probe connectivity when status is "offline" */
+const HEALTH_CHECK_TIMEOUT_MS = 8_000;
 const RECHECK_INTERVAL_MS = 15_000;
-
-/** Endpoint hit for lightweight connectivity probing (HEAD /api/health or the extract route) */
-const HEALTH_ENDPOINT = "/api/extract-direct";
+const HEALTH_ENDPOINT = "/api/health";
 
 // ─── State Singleton ──────────────────────────────────────────────────────────
 
 let currentState: TransportState = {
   status: typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "online",
-  label: typeof navigator !== "undefined" && !navigator.onLine
-    ? "Auto-Offline: Local OCR & Rules Active"
-    : "Online",
+  label:
+    typeof navigator !== "undefined" && !navigator.onLine
+      ? "Auto-Offline: Local OCR & Rules Active"
+      : "Online",
   fellBackToOffline: false,
   lastCheckedAt: null,
 };
@@ -52,7 +45,9 @@ let recheckTimer: ReturnType<typeof setInterval> | null = null;
 
 function emit() {
   listeners.forEach((fn) => {
-    try { fn(currentState); } catch {}
+    try {
+      fn(currentState);
+    } catch {}
   });
 }
 
@@ -83,10 +78,6 @@ function setChecking() {
 
 // ─── Active Connectivity Probe ────────────────────────────────────────────────
 
-/**
- * Sends a lightweight HEAD request to the backend.
- * Returns true if the server responds within the timeout, false otherwise.
- */
 export async function probeConnectivity(): Promise<boolean> {
   if (typeof navigator !== "undefined" && !navigator.onLine) return false;
 
@@ -100,16 +91,13 @@ export async function probeConnectivity(): Promise<boolean> {
       cache: "no-store",
     });
     clearTimeout(timer);
-    // A 405 (Method Not Allowed) or 200 means the server is alive
-    return res.status < 500;
+    // Any non-gateway response (200, 405, etc.) confirms the backend is reachable
+    return res.status !== 502 && res.status !== 503 && res.status !== 504;
   } catch {
     return false;
   }
 }
 
-/**
- * Performs a full connectivity check and updates state accordingly.
- */
 export async function checkConnectivity(): Promise<ConnectivityStatus> {
   setChecking();
   const reachable = await probeConnectivity();
@@ -128,7 +116,6 @@ function setupBrowserListeners() {
   if (typeof window === "undefined") return;
 
   window.addEventListener("online", () => {
-    // Browser came online — verify with active probe
     checkConnectivity();
   });
 
@@ -136,10 +123,8 @@ function setupBrowserListeners() {
     setOffline(false);
   });
 
-  // Initial probe on first load
   checkConnectivity();
 
-  // Periodic re-check when offline
   if (!recheckTimer) {
     recheckTimer = setInterval(() => {
       if (currentState.status === "offline") {
@@ -149,9 +134,7 @@ function setupBrowserListeners() {
   }
 }
 
-// Auto-setup on module load in the browser
 if (typeof window !== "undefined") {
-  // Defer to allow React hydration to complete first
   if (document.readyState === "complete") {
     setupBrowserListeners();
   } else {
@@ -161,42 +144,40 @@ if (typeof window !== "undefined") {
 
 // ─── Public API ───────────────────────────────────────────────────────────────
 
-/** Subscribe to transport state changes. Returns an unsubscribe function. */
 export function subscribeTransport(listener: Listener): () => void {
   listeners.add(listener);
-  // Immediately emit current state
   listener(currentState);
-  return () => { listeners.delete(listener); };
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
-/** Get the current transport state snapshot. */
 export function getTransportState(): TransportState {
   return { ...currentState };
 }
 
-/** Check if we should use local/offline extraction. */
 export function isOffline(): boolean {
   return currentState.status === "offline";
 }
 
 // ─── Transport-Aware Fetch Wrapper ────────────────────────────────────────────
 
-/**
- * Wraps a network request with automatic offline fallback.
- * If the fetch fails or times out, marks state as offline and throws
- * a typed error so the caller can invoke the local offline engine.
- */
+export type OfflineFallbackReason = "network_offline" | "timeout" | "gateway_unavailable";
+
 export class OfflineFallbackError extends Error {
-  constructor(message: string) {
+  reason: OfflineFallbackReason;
+  constructor(message: string, reason: OfflineFallbackReason = "network_offline") {
     super(message);
     this.name = "OfflineFallbackError";
+    this.reason = reason;
   }
 }
 
 /**
- * transportFetch — fetch with automatic timeout and offline-fallback.
- * On network failure / timeout, sets global state to offline and throws
- * OfflineFallbackError so callers can seamlessly switch to local OCR.
+ * transportFetch — fetch with automatic timeout and offline-fallback classification.
+ * Only sets reason="network_offline" when navigator.onLine is false or the health probe confirms
+ * the network/backend is unreachable. Timeouts and 502/503/504 gateway errors surface distinct reasons
+ * so online users can retry or explicitly choose offline OCR instead of silently switching.
  */
 export async function transportFetch(
   url: string,
@@ -204,14 +185,12 @@ export async function transportFetch(
 ): Promise<Response> {
   const { timeoutMs = 12_000, ...fetchOpts } = options;
 
-  // Fast-path: if already known offline, don't even try
-  if (isOffline() && currentState.fellBackToOffline) {
-    throw new OfflineFallbackError("Device is offline — routing to local engine.");
-  }
-
   if (typeof navigator !== "undefined" && !navigator.onLine) {
     setOffline(true);
-    throw new OfflineFallbackError("Device is offline — routing to local engine.");
+    throw new OfflineFallbackError(
+      "Device is offline — routing to local engine.",
+      "network_offline"
+    );
   }
 
   const controller = new AbortController();
@@ -221,26 +200,43 @@ export async function transportFetch(
     const res = await fetch(url, { ...fetchOpts, signal: controller.signal });
     clearTimeout(timer);
 
-    if (res.status >= 500) {
-      setOffline(true);
-      throw new OfflineFallbackError(`Backend error (${res.status}) — falling back to local engine.`);
+    if (res.status === 502 || res.status === 503 || res.status === 504) {
+      throw new OfflineFallbackError(
+        `Backend gateway unavailable (${res.status}).`,
+        "gateway_unavailable"
+      );
     }
 
-    // Success — confirm online
-    if (currentState.status !== "online") setOnline();
+    // Any HTTP response over the network confirms the device is online
+    if (currentState.status !== "online") {
+      setOnline();
+    }
     return res;
   } catch (err: any) {
     clearTimeout(timer);
 
     if (err instanceof OfflineFallbackError) throw err;
 
-    // Network error or AbortError (timeout)
-    setOffline(true);
+    if (err?.name === "AbortError") {
+      throw new OfflineFallbackError(
+        `Request timed out after ${Math.round(timeoutMs / 1000)}s.`,
+        "timeout"
+      );
+    }
+
+    // Verify with lightweight health endpoint whether connectivity was actually lost
+    const healthReachable = await probeConnectivity().catch(() => false);
+    if (!healthReachable) {
+      setOffline(true);
+      throw new OfflineFallbackError(
+        `Network disconnected — routing to local OCR engine. (${err?.message || "Connection failed"})`,
+        "network_offline"
+      );
+    }
+
     throw new OfflineFallbackError(
-      err.name === "AbortError"
-        ? "Request timed out — falling back to local OCR engine."
-        : `Network error — falling back to local OCR engine. (${err.message})`
+      `Upload or server connection interrupted while online. (${err?.message || "Connection reset"})`,
+      "gateway_unavailable"
     );
   }
 }
-

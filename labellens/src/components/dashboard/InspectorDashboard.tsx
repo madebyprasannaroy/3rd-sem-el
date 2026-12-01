@@ -2,11 +2,24 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { ShieldCheck, Scale, History, KeyRound, AlertCircle, CheckCircle2, ChevronRight, Lock, Eye, Edit3, Activity, WifiOff } from "lucide-react";
+import {
+  Scale,
+  History,
+  KeyRound,
+  AlertCircle,
+  CheckCircle2,
+  ChevronRight,
+  Lock,
+  Activity,
+  WifiOff,
+} from "lucide-react";
 import type { ScanRow } from "@/components/LiveScanList";
 import LiveScanList from "@/components/LiveScanList";
 import OfflineSyncBanner from "@/components/ui/OfflineSyncBanner";
-import { listOfflineInspections, type OfflineInspectionRecord } from "@/lib/offline/offlineInspectionStore";
+import {
+  listOfflineInspections,
+  type OfflineInspectionRecord,
+} from "@/lib/offline/offlineInspectionStore";
 
 interface AuditEvent {
   id: number;
@@ -38,26 +51,28 @@ export default function InspectorDashboard({ initialScans }: { initialScans: Sca
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
   const [stepUpModalOpen, setStepUpModalOpen] = useState(false);
   const [targetRule, setTargetRule] = useState<RuleItem | null>(null);
+  const [amendmentText, setAmendmentText] = useState("");
   const [password, setPassword] = useState("");
   const [stepUpError, setStepUpError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [stepUpSuccess, setStepUpSuccess] = useState<string | null>(null);
+  const [stepUpConfigured, setStepUpConfigured] = useState(true);
 
   useEffect(() => {
-    // Load locally stored offline inspections from IndexedDB
     listOfflineInspections()
       .then((records) => setOfflineScans(records))
       .catch(() => {});
 
-    // Fetch rules
     fetch("/api/rulesets")
       .then((res) => res.json())
       .then((data) => {
         if (data.rules) setRules(data.rules);
+        if (typeof data.stepUpConfigured === "boolean") {
+          setStepUpConfigured(data.stepUpConfigured);
+        }
       })
       .catch((err) => console.error("Error loading rules:", err));
 
-    // Fetch audit events
     fetch("/api/audit")
       .then((res) => res.json())
       .then((data) => {
@@ -82,7 +97,7 @@ export default function InspectorDashboard({ initialScans }: { initialScans: Sca
           ruleId: targetRule.id,
           stepUpPassword: password,
           updateData: {
-            description: `${targetRule.description} [Amended with stricter verification standards]`,
+            description: amendmentText.trim() || targetRule.description,
           },
         }),
       });
@@ -92,9 +107,11 @@ export default function InspectorDashboard({ initialScans }: { initialScans: Sca
         throw new Error(data.error || "Step-up authorization failed");
       }
 
-      setStepUpSuccess(`Successfully authenticated step-up! Rule ${targetRule.id} draft revision created.`);
+      setStepUpSuccess(
+        `Step-up verified! Rule ${targetRule.id} updated to version ${data.updatedRule?.version || "draft"}.`
+      );
       setPassword("");
-      // Refresh rules
+
       const refreshed = await fetch("/api/rulesets").then((r) => r.json());
       if (refreshed.rules) setRules(refreshed.rules);
 
@@ -111,71 +128,77 @@ export default function InspectorDashboard({ initialScans }: { initialScans: Sca
 
   return (
     <div className="space-y-6">
-      {/* Inspector Authority Banner */}
-      <div className="bg-gradient-to-r from-slate-950 via-slate-900 to-amber-950 rounded-2xl p-6 text-white shadow-lg border border-amber-900/40 flex flex-col md:flex-row md:items-center justify-between gap-4">
+      {/* Inspector Authority Banner (Light Mode) */}
+      <div className="bg-gradient-to-r from-amber-500 via-amber-600 to-orange-600 rounded-2xl p-6 text-white shadow-md flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/30 text-xs font-semibold mb-2">
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/15 text-amber-50 border border-white/25 text-xs font-semibold mb-2">
             <Scale className="w-3.5 h-3.5" />
-            <span>Statutory Enforcement & Legal Metrology Oversight</span>
+            <span>Statutory Enforcement &amp; Legal Metrology Oversight</span>
           </div>
-          <h1 className="text-2xl font-bold tracking-tight">Inspector Governance Center</h1>
-          <p className="text-slate-300 text-sm mt-1 max-w-xl">
-            Live pan-India scan surveillance, rule version governance with step-up cryptographic challenge, and immutable audit logs.
+          <h1 className="text-2xl font-bold tracking-tight text-white">
+            Inspector Governance Center
+          </h1>
+          <p className="text-amber-50/90 text-sm mt-1 max-w-xl">
+            Live pan-India scan surveillance, persistent rule governance with step-up verification, and immutable audit logs.
           </p>
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="bg-slate-900/80 border border-slate-700/80 rounded-xl px-4 py-2.5 text-right">
-            <span className="text-[11px] text-slate-400 block font-mono">Surveillance Status</span>
-            <span className="text-xs font-bold text-emerald-400 flex items-center justify-end gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-              Live WebSocket Active
+          <div className="bg-white/15 backdrop-blur-sm border border-white/25 rounded-xl px-4 py-2.5 text-right">
+            <span className="text-[11px] text-amber-50 block font-mono">Surveillance Status</span>
+            <span className="text-xs font-bold text-white flex items-center justify-end gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-emerald-300 animate-ping" />
+              Live Realtime Active
             </span>
           </div>
         </div>
       </div>
 
-      {/* Navigation Tabs */}
-      <div className="flex border-b border-slate-700 gap-2">
+      {/* Navigation Tabs (Light Mode) */}
+      <div className="flex flex-wrap border-b border-slate-200 gap-3">
         <button
           onClick={() => setActiveTab("live-feed")}
-          className={`px-4 py-2.5 text-sm font-bold border-b-2 flex items-center gap-2 transition-all ${
+          className={`px-3 py-2.5 text-sm font-bold border-b-2 flex items-center gap-2 transition-all ${
             activeTab === "live-feed"
-              ? "border-amber-400 text-ivory bg-amber-500/10"
-              : "border-transparent text-slate-400 hover:text-slate-200"
+              ? "border-amber-600 text-amber-700"
+              : "border-transparent text-slate-500 hover:text-slate-800"
           }`}
         >
           <Activity className="w-4 h-4" />
-          <span>Field & Offline Scan Feed</span>
-          <span className="text-xs bg-slate-800 px-1.5 py-0.2 rounded-full text-slate-200">
+          <span>Field &amp; Offline Scan Feed</span>
+          <span className="text-xs bg-slate-100 px-2 py-0.5 rounded-full text-slate-700">
             {initialScans.length + offlineScans.length}
           </span>
         </button>
 
         <button
           onClick={() => setActiveTab("rules")}
-          className={`px-4 py-2.5 text-sm font-bold border-b-2 flex items-center gap-2 transition-all ${
+          className={`px-3 py-2.5 text-sm font-bold border-b-2 flex items-center gap-2 transition-all ${
             activeTab === "rules"
-              ? "border-amber-400 text-ivory bg-amber-500/10"
-              : "border-transparent text-slate-400 hover:text-slate-200"
+              ? "border-amber-600 text-amber-700"
+              : "border-transparent text-slate-500 hover:text-slate-800"
           }`}
         >
           <Scale className="w-4 h-4" />
-          <span>Rule Governance & Legal Sources</span>
-          <span className="text-xs bg-slate-800 px-1.5 py-0.2 rounded-full text-slate-200">{rules.length}</span>
+          <span>Rule Governance &amp; Legal Sources</span>
+          <span className="text-xs bg-slate-100 px-2 py-0.5 rounded-full text-slate-700">
+            {rules.length}
+          </span>
         </button>
 
         <button
           onClick={() => setActiveTab("audit")}
-          className={`px-4 py-2.5 text-sm font-bold border-b-2 flex items-center gap-2 transition-all ${
+          className={`px-3 py-2.5 text-sm font-bold border-b-2 flex items-center gap-2 transition-all ${
             activeTab === "audit"
-              ? "border-amber-400 text-ivory bg-amber-500/10"
-              : "border-transparent text-slate-400 hover:text-slate-200"
+              ? "border-amber-600 text-amber-700"
+              : "border-transparent text-slate-500 hover:text-slate-800"
           }`}
         >
           <History className="w-4 h-4" />
           <span>Immutable Audit Log</span>
-          <span className="text-xs bg-slate-800 px-1.5 py-0.2 rounded-full text-slate-200">{auditEvents.length}</span>
+          <span className="text-xs bg-slate-100 px-2 py-0.5 rounded-full text-slate-700">
+            {auditEvents.length}
+          </span>
         </button>
       </div>
 
@@ -191,14 +214,14 @@ export default function InspectorDashboard({ initialScans }: { initialScans: Sca
                   <WifiOff className="w-4 h-4 text-amber-700" />
                   <div>
                     <h2 className="text-sm font-bold text-slate-900">
-                      Offline Field Inspections (IndexedDB & Legal Metrology)
+                      Offline Field Inspections (IndexedDB &amp; Legal Metrology)
                     </h2>
                     <p className="text-xs text-slate-600">
-                      Local Tesseract OCR & deterministic Legal Metrology (PC) Rules, 2011 checks
+                      Local Tesseract OCR &amp; deterministic Legal Metrology (PC) Rules, 2011 checks
                     </p>
                   </div>
                 </div>
-                <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300">
+                <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-200">
                   {offlineScans.length} Local
                 </span>
               </div>
@@ -206,11 +229,14 @@ export default function InspectorDashboard({ initialScans }: { initialScans: Sca
                 {offlineScans.map((rec) => {
                   const s = rec.legalMetrologyReport?.summary;
                   return (
-                    <div key={rec.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50">
+                    <div
+                      key={rec.id}
+                      className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50"
+                    >
                       <div>
                         <Link
                           href={`/scan/${rec.id}`}
-                          className="font-bold text-slate-900 hover:text-brand-700 text-sm flex items-center gap-1.5"
+                          className="font-bold text-slate-900 hover:text-emerald-700 text-sm flex items-center gap-1.5"
                         >
                           <span>{rec.title}</span>
                           <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
@@ -223,8 +249,14 @@ export default function InspectorDashboard({ initialScans }: { initialScans: Sca
                             <>
                               <span>•</span>
                               <span className="text-emerald-700 font-semibold">{s.passed} PASS</span>
-                              {s.failed > 0 && <span className="text-rose-700 font-semibold">{s.failed} FAIL</span>}
-                              {s.needsReview > 0 && <span className="text-amber-700 font-semibold">{s.needsReview} REVIEW</span>}
+                              {s.failed > 0 && (
+                                <span className="text-rose-700 font-semibold">{s.failed} FAIL</span>
+                              )}
+                              {s.needsReview > 0 && (
+                                <span className="text-amber-700 font-semibold">
+                                  {s.needsReview} REVIEW
+                                </span>
+                              )}
                             </>
                           )}
                         </div>
@@ -233,7 +265,7 @@ export default function InspectorDashboard({ initialScans }: { initialScans: Sca
                         href={`/scan/${rec.id}`}
                         className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold self-start sm:self-center"
                       >
-                        Verify Rules & OCR
+                        Verify Rules &amp; OCR
                       </Link>
                     </div>
                   );
@@ -245,12 +277,14 @@ export default function InspectorDashboard({ initialScans }: { initialScans: Sca
           <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
             <div className="p-4 border-b border-slate-200 flex items-center justify-between">
               <div>
-                <h2 className="text-base font-bold text-slate-900">Live Field Feed (All System Scans)</h2>
+                <h2 className="text-base font-bold text-slate-900">
+                  Live Field Feed (All System Scans)
+                </h2>
                 <p className="text-xs text-slate-500">
                   Authorized under <code className="text-amber-800 font-mono">scans_inspector_read</code> PostgreSQL RLS policy
                 </p>
               </div>
-              <span className="text-xs font-semibold px-2.5 py-1 bg-amber-100 text-amber-800 rounded-full border border-amber-300">
+              <span className="text-xs font-semibold px-2.5 py-1 bg-amber-50 text-amber-800 rounded-full border border-amber-200">
                 Inspector Read-All Scope
               </span>
             </div>
@@ -269,11 +303,12 @@ export default function InspectorDashboard({ initialScans }: { initialScans: Sca
               <div>
                 <h2 className="text-base font-bold text-slate-900">Active Compliance Rule Registry</h2>
                 <p className="text-xs text-slate-500">
-                  Versioned legal rules. Only inspectors may edit after step-up password confirmation.
+                  Persisted in Postgres. Only inspectors may edit after step-up password confirmation.
                 </p>
               </div>
               <div className="text-xs text-slate-500">
-                Active Gazette Baseline: <strong className="text-slate-900">v2024.2 (Effective 01-Jun-2024)</strong>
+                Active Gazette Baseline:{" "}
+                <strong className="text-slate-900">v2024.2 (Effective 01-Jun-2024)</strong>
               </div>
             </div>
 
@@ -287,16 +322,18 @@ export default function InspectorDashboard({ initialScans }: { initialScans: Sca
                           {rule.id}
                         </span>
                         <h3 className="text-sm font-bold text-slate-900">{rule.name}</h3>
-                        <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 uppercase">
+                        <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 uppercase">
                           {rule.status}
                         </span>
                         <span className="text-[11px] font-medium text-slate-500">
                           v{rule.version}
                         </span>
                       </div>
-                      <p className="text-xs text-amber-900 font-semibold">{rule.legal_source}</p>
-                      <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">{rule.description}</p>
-                      <div className="flex items-center gap-3 text-[11px] text-slate-400 mt-2">
+                      <p className="text-xs text-amber-800 font-semibold">{rule.legal_source}</p>
+                      <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
+                        {rule.description}
+                      </p>
+                      <div className="flex items-center gap-3 text-[11px] text-slate-500 mt-2">
                         <span>Last modified by: {rule.last_modified_by}</span>
                         <span>•</span>
                         <span>Effective: {rule.effective_from}</span>
@@ -306,11 +343,14 @@ export default function InspectorDashboard({ initialScans }: { initialScans: Sca
                     <button
                       onClick={() => {
                         setTargetRule(rule);
+                        setAmendmentText(rule.description);
+                        setStepUpError(null);
+                        setStepUpSuccess(null);
                         setStepUpModalOpen(true);
                       }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold self-start shadow-sm transition-colors"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold self-start shadow-sm transition-colors"
                     >
-                      <Lock className="w-3.5 h-3.5 text-amber-400" />
+                      <Lock className="w-3.5 h-3.5" />
                       <span>Edit Rule (Step-Up)</span>
                     </button>
                   </div>
@@ -331,7 +371,7 @@ export default function InspectorDashboard({ initialScans }: { initialScans: Sca
                 Append-only PostgreSQL table (<code className="text-slate-800">audit_events</code>). Zero update/delete privileges.
               </p>
             </div>
-            <span className="text-xs font-mono font-bold text-slate-600 bg-slate-100 px-2.5 py-1 rounded">
+            <span className="text-xs font-mono font-bold text-slate-700 bg-slate-100 px-2.5 py-1 rounded">
               WORM (Write Once, Read Many)
             </span>
           </div>
@@ -363,7 +403,11 @@ export default function InspectorDashboard({ initialScans }: { initialScans: Sca
                       {JSON.stringify(evt.detail)}
                     </td>
                     <td className="p-3 text-slate-500">
-                      {new Date(evt.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
+                      {new Date(evt.created_at).toLocaleTimeString([], {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                        second: "2-digit",
+                      })}
                     </td>
                   </tr>
                 ))}
@@ -373,60 +417,89 @@ export default function InspectorDashboard({ initialScans }: { initialScans: Sca
         </div>
       )}
 
-      {/* Step-Up Password Challenge Modal */}
+      {/* Step-Up Password Challenge Modal (Light Mode, no plaintext password hints) */}
       {stepUpModalOpen && targetRule && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden animate-in zoom-in-95 duration-200">
-            <div className="bg-slate-950 text-white p-4 flex items-center justify-between border-b border-slate-800">
-              <div className="flex items-center gap-2">
-                <div className="p-1.5 rounded-lg bg-amber-500/20 text-amber-400">
+        <div className="fixed inset-0 z-50 bg-slate-900/35 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="bg-white text-slate-900 p-4 flex items-center justify-between border-b border-slate-200">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-600">
                   <KeyRound className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-bold text-sm">Inspector Step-Up Authentication</h3>
-                  <p className="text-xs text-slate-400">Section 1 & 5 Mandatory Security Rule</p>
+                  <h3 className="font-bold text-sm text-slate-900">
+                    Inspector Step-Up Authentication
+                  </h3>
+                  <p className="text-xs text-slate-500">Mandatory Security Challenge</p>
                 </div>
               </div>
               <button
                 onClick={() => setStepUpModalOpen(false)}
-                className="text-slate-400 hover:text-white text-sm"
+                className="text-slate-400 hover:text-slate-800 p-1 rounded-lg hover:bg-slate-100 text-sm"
               >
                 ✕
               </button>
             </div>
 
             <form onSubmit={handleStepUpSubmit} className="p-5 space-y-4">
-              <div className="p-3 bg-amber-50 rounded-lg border border-amber-200 text-xs text-amber-900">
+              <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 text-xs text-amber-900">
                 <strong className="block text-amber-950">Privileged Rule Modification:</strong>
-                You are proposing an amendment to statutory rule <strong>{targetRule.id}</strong> ({targetRule.name}). Re-enter the statutory admin password to issue a draft version.
+                You are proposing an amendment to statutory rule <strong>{targetRule.id}</strong> (
+                {targetRule.name}).
+              </div>
+
+              {!stepUpConfigured && (
+                <div className="p-3 bg-rose-50 rounded-xl border border-rose-200 text-xs text-rose-900">
+                  <strong className="block text-rose-950">Server Setup Required:</strong>
+                  <code className="font-mono">INSPECTOR_STEPUP_PASSWORD</code> is not set in{" "}
+                  <code className="font-mono">.env.local</code>. Add it and restart the server before amending rules.
+                </div>
+              )}
+
+              <div>
+                <label
+                  htmlFor="rule-amendment"
+                  className="block text-xs font-bold text-slate-700 mb-1"
+                >
+                  Updated Rule Description
+                </label>
+                <textarea
+                  id="rule-amendment"
+                  rows={3}
+                  value={amendmentText}
+                  onChange={(e) => setAmendmentText(e.target.value)}
+                  required
+                  className="w-full text-xs border border-slate-300 rounded-xl p-2.5 bg-slate-50 focus:ring-2 focus:ring-amber-500 focus:bg-white focus:outline-none"
+                />
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Enter Admin Password for Step-Up Verification
+                <label
+                  htmlFor="stepup-password"
+                  className="block text-xs font-bold text-slate-700 mb-1"
+                >
+                  Inspector Step-Up Password
                 </label>
                 <input
+                  id="stepup-password"
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Enter admin password (e.g. admin123)"
+                  placeholder="Enter configured INSPECTOR_STEPUP_PASSWORD"
                   required
-                  className="w-full text-sm border border-slate-300 rounded-lg p-2.5 bg-slate-50 focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                  className="w-full text-sm border border-slate-300 rounded-xl p-2.5 bg-slate-50 focus:ring-2 focus:ring-amber-500 focus:bg-white focus:outline-none"
                 />
-                <span className="text-[11px] text-slate-400 mt-1 block">
-                  Demo hint: accepted password is <code>admin123</code> or <code>admin</code>
-                </span>
               </div>
 
               {stepUpError && (
-                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-1.5">
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-1.5">
                   <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
                   <span>{stepUpError}</span>
                 </div>
               )}
 
               {stepUpSuccess && (
-                <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-1.5">
+                <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-1.5">
                   <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
                   <span>{stepUpSuccess}</span>
                 </div>
@@ -436,14 +509,14 @@ export default function InspectorDashboard({ initialScans }: { initialScans: Sca
                 <button
                   type="button"
                   onClick={() => setStepUpModalOpen(false)}
-                  className="px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold"
+                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={submitting || !password.trim()}
-                  className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-sm disabled:opacity-50 flex items-center gap-1.5"
+                  className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-sm disabled:opacity-50 flex items-center gap-1.5"
                 >
                   <Lock className="w-3.5 h-3.5" />
                   <span>{submitting ? "Verifying…" : "Authenticate & Amend"}</span>

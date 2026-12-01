@@ -2,7 +2,16 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import { Camera, QrCode, MessageSquare, Globe2, Sparkles, ChevronRight, Clock, Utensils } from "lucide-react";
+import {
+  Camera,
+  QrCode,
+  MessageSquare,
+  Globe2,
+  Sparkles,
+  ChevronRight,
+  Clock,
+  Utensils,
+} from "lucide-react";
 import type { ScanRow } from "@/components/LiveScanList";
 import { filterScansForRole } from "@/core/roleView";
 import PlainLanguageNutrition from "./PlainLanguageNutrition";
@@ -24,22 +33,69 @@ interface PackSummarySnapshot {
   netQuantity: string | null;
 }
 
+interface ExtractedFieldMinimal {
+  key: string;
+  value: string | null;
+  unit?: string | null;
+}
+
+const EMPTY_SUMMARY: PackSummarySnapshot = {
+  sugarGrams: null,
+  sodiumMg: null,
+  saturatedFatGrams: null,
+  transFatGrams: null,
+  ingredients: null,
+  allergens: null,
+  netQuantity: null,
+};
+
+function parseNutrientNumber(raw?: string | null): number | null {
+  if (!raw) return null;
+  const cleaned = raw.replace(/^<\s*/, "").trim();
+  const n = parseFloat(cleaned);
+  return Number.isFinite(n) ? n : null;
+}
+
+function derivePackSummary(fields: ExtractedFieldMinimal[]): PackSummarySnapshot {
+  if (!fields || fields.length === 0) return EMPTY_SUMMARY;
+
+  const sugarRaw =
+    fields.find((f) => f.key.toLowerCase() === "total_sugar_g")?.value ||
+    fields.find((f) => f.key.toLowerCase() === "sugar_per_100g")?.value ||
+    fields.find((f) => f.key.toLowerCase().includes("sugar") && !f.key.toLowerCase().includes("added"))?.value ||
+    fields.find((f) => f.key.toLowerCase().includes("sugar"))?.value;
+  const sodiumRaw =
+    fields.find((f) => f.key.toLowerCase() === "sodium_mg")?.value ||
+    fields.find((f) => f.key.toLowerCase().includes("sodium"))?.value;
+  const satFatRaw = fields.find((f) => f.key.toLowerCase().includes("saturated_fat"))?.value;
+  const transFatRaw = fields.find((f) => f.key.toLowerCase().includes("trans_fat"))?.value;
+
+  const str = (exactKey: string) =>
+    fields.find((f) => f.key.toLowerCase() === exactKey)?.value || null;
+  const netQtyField = fields.find((f) => f.key.toLowerCase() === "net_quantity");
+
+  return {
+    sugarGrams: parseNutrientNumber(sugarRaw),
+    sodiumMg: parseNutrientNumber(sodiumRaw),
+    saturatedFatGrams: parseNutrientNumber(satFatRaw),
+    transFatGrams: parseNutrientNumber(transFatRaw),
+    ingredients: str("ingredients"),
+    allergens: str("allergens"),
+    netQuantity: netQtyField?.value
+      ? `${netQtyField.value}${netQtyField.unit ? ` ${netQtyField.unit}` : ""}`
+      : null,
+  };
+}
+
 export default function CustomerDashboard({ initialScans, userId }: CustomerDashboardProps) {
   const [scans, setScans] = useState<ScanRow[]>(() => filterScansForRole(initialScans, "customer"));
   const [chatOpen, setChatOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
   const [selectedScanId, setSelectedScanId] = useState<string>(
-    filterScansForRole(initialScans, "customer")[0]?.id || "sample-scan-1"
+    filterScansForRole(initialScans, "customer")[0]?.id || ""
   );
-  const [packSummary, setPackSummary] = useState<PackSummarySnapshot>({
-    sugarGrams: 22,
-    sodiumMg: 280,
-    saturatedFatGrams: 11.2,
-    transFatGrams: 0,
-    ingredients: null,
-    allergens: null,
-    netQuantity: null,
-  });
+  const [selectedFields, setSelectedFields] = useState<ExtractedFieldMinimal[]>([]);
+  const [packSummary, setPackSummary] = useState<PackSummarySnapshot>(EMPTY_SUMMARY);
 
   const selectedScan = scans.find((s) => s.id === selectedScanId) || scans[0];
 
@@ -69,7 +125,9 @@ export default function CustomerDashboard({ initialScans, userId }: CustomerDash
             prev.forEach((s) => {
               if (!map.has(s.id)) map.set(s.id, s);
             });
-            return filterScansForRole(Array.from(map.values()), "customer");
+            const merged = filterScansForRole(Array.from(map.values()), "customer");
+            setSelectedScanId((curr) => curr || merged[0]?.id || "");
+            return merged;
           });
         }
       }
@@ -80,103 +138,128 @@ export default function CustomerDashboard({ initialScans, userId }: CustomerDash
 
   // Load nutrition & ingredient summary for the currently selected consumer scan
   useEffect(() => {
-    if (typeof window === "undefined" || !selectedScanId) return;
-    try {
-      const raw = localStorage.getItem(`labellens_scan_${selectedScanId}`);
-      if (!raw) return;
-      const parsed = JSON.parse(raw);
-      const fields: { key: string; value: string | null; unit?: string | null }[] =
-        parsed?.extraction?.fields || [];
-      if (fields.length === 0) return;
+    if (!selectedScanId) {
+      setSelectedFields([]);
+      setPackSummary(EMPTY_SUMMARY);
+      return;
+    }
 
-      const num = (keyPart: string) => {
-        const v = fields.find((f) => f.key.toLowerCase().includes(keyPart))?.value;
-        if (!v) return null;
-        const n = parseFloat(v);
-        return Number.isFinite(n) ? n : null;
-      };
-      const str = (exactKey: string) =>
-        fields.find((f) => f.key.toLowerCase() === exactKey)?.value || null;
-      const netQtyField = fields.find((f) => f.key.toLowerCase() === "net_quantity");
+    let cancelled = false;
 
-      setPackSummary({
-        sugarGrams: num("sugar") ?? 22,
-        sodiumMg: num("sodium") ?? 280,
-        saturatedFatGrams: num("saturated_fat") ?? 11.2,
-        transFatGrams: num("trans_fat") ?? 0,
-        ingredients: str("ingredients"),
-        allergens: str("allergens"),
-        netQuantity: netQtyField?.value
-          ? `${netQtyField.value}${netQtyField.unit ? ` ${netQtyField.unit}` : ""}`
-          : null,
-      });
-    } catch {}
+    const loadFields = async () => {
+      if (typeof window !== "undefined") {
+        try {
+          const raw = localStorage.getItem(`labellens_scan_${selectedScanId}`);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            const fields: ExtractedFieldMinimal[] = parsed?.extraction?.fields || [];
+            if (fields.length > 0) {
+              if (!cancelled) {
+                setSelectedFields(fields);
+                setPackSummary(derivePackSummary(fields));
+              }
+              return;
+            }
+          }
+        } catch {}
+      }
+
+      // Fetch from Supabase API when not cached in localStorage
+      try {
+        const res = await fetch(`/api/scans/${selectedScanId}/fields`);
+        if (res.ok) {
+          const data = await res.json();
+          const dbFields: ExtractedFieldMinimal[] = Array.isArray(data?.fields) ? data.fields : [];
+          if (!cancelled) {
+            setSelectedFields(dbFields);
+            setPackSummary(derivePackSummary(dbFields));
+          }
+          return;
+        }
+      } catch {}
+
+      if (!cancelled) {
+        setSelectedFields([]);
+        setPackSummary(EMPTY_SUMMARY);
+      }
+    };
+
+    loadFields();
+    return () => {
+      cancelled = true;
+    };
   }, [selectedScanId]);
 
   const panels = [
-    { name: "Front Panel", desc: "Brand, name & net weight", color: "bg-emerald-50 text-emerald-800 border-emerald-200" },
-    { name: "Ingredients", desc: "Formulation & palm oil check", color: "bg-blue-50 text-blue-800 border-blue-200" },
-    { name: "Nutrition", desc: "Sugar, salt & trans-fat table", color: "bg-amber-50 text-amber-800 border-amber-200" },
-    { name: "Declarations", desc: "MRP, dates & FSSAI lic. no", color: "bg-purple-50 text-purple-800 border-purple-200" },
+    { name: "Front Panel", desc: "Brand, name & net weight" },
+    { name: "Ingredients", desc: "Formulation & palm oil check" },
+    { name: "Nutrition", desc: "Sugar, salt & trans-fat table" },
+    { name: "Declarations", desc: "MRP, dates & FSSAI lic. no" },
   ];
 
   return (
     <div className="space-y-6">
       {/* Hero Quick-Capture Banner */}
-      <div className="bg-gradient-to-br from-brand-800 via-brand-700 to-emerald-900 rounded-2xl p-6 text-white shadow-lg relative overflow-hidden">
-        <div className="absolute -right-12 -bottom-12 w-64 h-64 bg-white/5 rounded-full blur-2xl pointer-events-none" />
+      <div className="bg-gradient-to-br from-emerald-600 via-emerald-700 to-teal-700 rounded-2xl p-6 text-white shadow-md relative overflow-hidden">
+        <div className="absolute -right-12 -bottom-12 w-64 h-64 bg-white/10 rounded-full blur-2xl pointer-events-none" />
         <div className="max-w-2xl relative z-10">
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/10 backdrop-blur-md text-emerald-200 text-xs font-medium mb-3 border border-white/10">
-            <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-            <span>Consumer Portal • Nutrition & Pack Summary</span>
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/15 text-emerald-50 text-xs font-semibold mb-3 border border-white/20">
+            <Sparkles className="w-3.5 h-3.5 text-amber-200" />
+            <span>Consumer Portal • Nutrition &amp; Pack Summary</span>
           </div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
+          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
             Understand Any Indian Food Pack in Seconds
           </h1>
-          <p className="text-emerald-100/90 text-sm mt-2 leading-relaxed">
-            Snap photos of your product pack to translate sugar into teaspoons, separate elemental sodium from table salt, review ingredients & allergens, and compare with UK/EU benchmarks.
+          <p className="text-emerald-50/90 text-sm mt-2 leading-relaxed">
+            Snap photos of your product pack to translate sugar into teaspoons, separate elemental sodium from table salt, review ingredients &amp; allergens, and compare with UK/EU benchmarks.
           </p>
 
           <div className="mt-5 flex flex-wrap items-center gap-3">
             <Link
               href="/scan/new"
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white text-brand-900 hover:bg-emerald-50 font-bold text-sm shadow-md transition-all active:scale-[0.98]"
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white text-emerald-900 hover:bg-emerald-50 font-bold text-sm shadow-sm transition-all active:scale-[0.98]"
             >
-              <Camera className="w-4 h-4 text-brand-700" />
+              <Camera className="w-4 h-4 text-emerald-700" />
               <span>Start New Pack Scan</span>
             </Link>
 
             <button
+              type="button"
+              disabled={!selectedScan}
               onClick={() => {
-                setSelectedScanId(scans[0]?.id || "sample-scan-1");
+                if (!selectedScanId && scans[0]?.id) setSelectedScanId(scans[0].id);
                 setChatOpen(true);
               }}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-950/40 hover:bg-emerald-950/60 border border-white/20 text-white font-semibold text-sm backdrop-blur-md transition-all"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 disabled:opacity-50 border border-white/25 text-white font-semibold text-sm transition-all"
             >
-              <MessageSquare className="w-4 h-4 text-emerald-300" />
+              <MessageSquare className="w-4 h-4 text-emerald-100" />
               <span>Ask Label Assistant</span>
             </button>
 
             <button
+              type="button"
+              disabled={!selectedScan}
               onClick={() => {
-                setSelectedScanId(scans[0]?.id || "sample-scan-1");
+                if (!selectedScanId && scans[0]?.id) setSelectedScanId(scans[0].id);
                 setCompareOpen(true);
               }}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-950/40 hover:bg-emerald-950/60 border border-white/20 text-white font-semibold text-sm backdrop-blur-md transition-all"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 disabled:opacity-50 border border-white/25 text-white font-semibold text-sm transition-all"
             >
-              <Globe2 className="w-4 h-4 text-blue-300" />
+              <Globe2 className="w-4 h-4 text-sky-100" />
               <span>Compare with UK/EU</span>
             </button>
           </div>
         </div>
 
         {/* 4 Panel Guidance Grid */}
-        <div className="mt-6 pt-5 border-t border-white/10 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        <div className="mt-6 pt-5 border-t border-white/15 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
           {panels.map((p, i) => (
-            <div key={i} className="bg-black/20 rounded-lg p-2.5 border border-white/10">
-              <span className="text-[10px] text-emerald-300 font-bold uppercase tracking-wider block">Panel {i + 1}</span>
+            <div key={i} className="bg-white/10 rounded-xl p-3 border border-white/15">
+              <span className="text-[10px] text-emerald-100 font-bold uppercase tracking-wider block">
+                Panel {i + 1}
+              </span>
               <span className="text-xs font-semibold text-white block mt-0.5">{p.name}</span>
-              <span className="text-[11px] text-emerald-200/70 block mt-0.5">{p.desc}</span>
+              <span className="text-[11px] text-emerald-50/80 block mt-0.5">{p.desc}</span>
             </div>
           ))}
         </div>
@@ -184,16 +267,20 @@ export default function CustomerDashboard({ initialScans, userId }: CustomerDash
 
       {/* Deterministic Plain-Language Nutrition Breakdown */}
       <div>
-        <div className="flex items-center justify-between mb-2">
-          <h2 className="text-sm font-bold uppercase tracking-wider text-eucalyptus/80">
-            Consumer Nutrition & Pack Summary
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-700">
+            Consumer Nutrition &amp; Pack Summary
           </h2>
-          {selectedScan && (
-            <span className="text-xs text-eucalyptus/70">
-              Showing insights for: <strong className="text-ivory">{selectedScan.title || "Latest Scan"}</strong>
+          {selectedScan ? (
+            <span className="text-xs text-slate-600">
+              Showing insights for:{" "}
+              <strong className="text-slate-900">{selectedScan.title || "Selected Scan"}</strong>
             </span>
+          ) : (
+            <span className="text-xs text-slate-500">Scan a product pack to view nutrition breakdown</span>
           )}
         </div>
+
         <PlainLanguageNutrition
           sugarGrams={packSummary.sugarGrams}
           sodiumMg={packSummary.sodiumMg}
@@ -205,8 +292,8 @@ export default function CustomerDashboard({ initialScans, userId }: CustomerDash
         {(packSummary.ingredients || packSummary.allergens || packSummary.netQuantity) && (
           <div className="mt-4 bg-white rounded-xl border border-slate-200 shadow-sm p-4 space-y-2">
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
-              <Utensils className="w-3.5 h-3.5 text-brand-700" />
-              <span>Ingredient & Pack Summary</span>
+              <Utensils className="w-3.5 h-3.5 text-emerald-600" />
+              <span>Ingredient &amp; Pack Summary</span>
             </h3>
             {packSummary.netQuantity && (
               <p className="text-xs text-slate-700">
@@ -219,7 +306,7 @@ export default function CustomerDashboard({ initialScans, userId }: CustomerDash
               </p>
             )}
             {packSummary.allergens && (
-              <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+              <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
                 <strong>Allergens:</strong> {packSummary.allergens}
               </p>
             )}
@@ -232,11 +319,13 @@ export default function CustomerDashboard({ initialScans, userId }: CustomerDash
         <div className="p-4 border-b border-slate-200 flex items-center justify-between">
           <div>
             <h3 className="text-base font-bold text-slate-900">Your Scanned Packs</h3>
-            <p className="text-xs text-slate-500">Track and review OCR extractions and field audit trails</p>
+            <p className="text-xs text-slate-500">
+              Track and review OCR extractions and field audit trails
+            </p>
           </div>
           <Link
             href="/scan/new"
-            className="text-xs font-semibold text-brand-700 hover:text-brand-800 flex items-center gap-1"
+            className="text-xs font-semibold text-emerald-700 hover:text-emerald-800 flex items-center gap-1"
           >
             <span>Scan Another</span>
             <ChevronRight className="w-3.5 h-3.5" />
@@ -254,27 +343,31 @@ export default function CustomerDashboard({ initialScans, userId }: CustomerDash
             </p>
             <Link
               href="/scan/new"
-              className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-brand-700 text-white text-xs font-semibold shadow-sm"
+              className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm transition-colors"
             >
               <Camera className="w-3.5 h-3.5" />
-              <span>Capture Front, Ingredients & Nutrition</span>
+              <span>Capture Front, Ingredients &amp; Nutrition</span>
             </Link>
           </div>
         ) : (
           <div className="divide-y divide-slate-100">
             {scans.map((scan) => {
               const statusColors: Record<string, string> = {
-                completed: "bg-emerald-100 text-emerald-800 border-emerald-300",
-                needs_review: "bg-amber-100 text-amber-800 border-amber-300",
-                processing: "bg-blue-100 text-blue-800 border-blue-300",
-                uploaded: "bg-slate-100 text-slate-800 border-slate-300",
-                failed: "bg-rose-100 text-rose-800 border-rose-300",
+                completed: "bg-emerald-50 text-emerald-700 border-emerald-200",
+                needs_review: "bg-amber-50 text-amber-700 border-amber-200",
+                processing: "bg-sky-50 text-sky-700 border-sky-200",
+                uploaded: "bg-slate-100 text-slate-700 border-slate-200",
+                failed: "bg-rose-50 text-rose-700 border-rose-200",
               };
+              const isSelected = scan.id === selectedScan?.id;
 
               return (
                 <div
                   key={scan.id}
-                  className="p-4 hover:bg-slate-50/80 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  onClick={() => setSelectedScanId(scan.id)}
+                  className={`p-4 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer ${
+                    isSelected ? "bg-emerald-50/40" : "hover:bg-slate-50"
+                  }`}
                 >
                   <div className="flex items-start gap-3">
                     <div className="w-10 h-10 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-600 shrink-0 font-bold text-xs uppercase">
@@ -284,13 +377,14 @@ export default function CustomerDashboard({ initialScans, userId }: CustomerDash
                       <div className="flex items-center gap-2">
                         <Link
                           href={`/scan/${scan.id}`}
-                          className="font-bold text-slate-900 hover:text-brand-700 transition-colors text-sm"
+                          onClick={(e) => e.stopPropagation()}
+                          className="font-bold text-slate-900 hover:text-emerald-700 transition-colors text-sm"
                         >
                           {scan.title || "Untitled Product Scan"}
                         </Link>
                         <span
                           className={`text-[11px] font-semibold px-2 py-0.5 rounded-full border ${
-                            statusColors[scan.status] || "bg-slate-100 text-slate-800"
+                            statusColors[scan.status] || "bg-slate-100 text-slate-700 border-slate-200"
                           }`}
                         >
                           {scan.status}
@@ -312,7 +406,10 @@ export default function CustomerDashboard({ initialScans, userId }: CustomerDash
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 self-end sm:self-center">
+                  <div
+                    className="flex items-center gap-2 self-end sm:self-center"
+                    onClick={(e) => e.stopPropagation()}
+                  >
                     <button
                       onClick={() => {
                         setSelectedScanId(scan.id);
@@ -320,7 +417,7 @@ export default function CustomerDashboard({ initialScans, userId }: CustomerDash
                       }}
                       className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center gap-1.5 transition-colors"
                     >
-                      <MessageSquare className="w-3.5 h-3.5 text-brand-600" />
+                      <MessageSquare className="w-3.5 h-3.5 text-emerald-600" />
                       <span>Chat</span>
                     </button>
 
@@ -331,13 +428,13 @@ export default function CustomerDashboard({ initialScans, userId }: CustomerDash
                       }}
                       className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center gap-1.5 transition-colors"
                     >
-                      <Globe2 className="w-3.5 h-3.5 text-blue-600" />
+                      <Globe2 className="w-3.5 h-3.5 text-sky-600" />
                       <span>Compare</span>
                     </button>
 
                     <Link
                       href={`/scan/${scan.id}`}
-                      className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-brand-700 hover:bg-brand-800 text-white flex items-center gap-1 shadow-sm transition-colors"
+                      className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1 shadow-sm transition-colors"
                     >
                       <span>View Summary</span>
                       <ChevronRight className="w-3.5 h-3.5" />
@@ -351,18 +448,25 @@ export default function CustomerDashboard({ initialScans, userId }: CustomerDash
       </div>
 
       {/* Interactive Drawers & Modals */}
-      <CustomerChatDrawer
-        scanId={selectedScanId}
-        productName={selectedScan?.title || "Scanned Indian Product"}
-        isOpen={chatOpen}
-        onClose={() => setChatOpen(false)}
-      />
+      {selectedScan && (
+        <>
+          <CustomerChatDrawer
+            scanId={selectedScan.id}
+            productName={selectedScan.title || "Scanned Indian Product"}
+            fields={selectedFields}
+            isOpen={chatOpen}
+            onClose={() => setChatOpen(false)}
+          />
 
-      <InternationalComparison
-        scanId={selectedScanId}
-        isOpen={compareOpen}
-        onClose={() => setCompareOpen(false)}
-      />
+          <InternationalComparison
+            scanId={selectedScan.id}
+            fields={selectedFields}
+            productTitle={selectedScan.title || undefined}
+            isOpen={compareOpen}
+            onClose={() => setCompareOpen(false)}
+          />
+        </>
+      )}
     </div>
   );
 }

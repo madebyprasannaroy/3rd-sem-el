@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "e2e": "playwright test",
-    "seed": "tsx scripts/seed-users.ts"
+    "seed": "tsx scripts/seed-users.ts",
+    "setup:tesseract": "tsx scripts/setup-tesseract-local.ts"
   },
   "dependencies": {
     "@designcodeio/threeui": "^1.2.0",
@@ -18,6 +19,8 @@
     "@supabase/ssr": "^0.5.2",
     "@supabase/supabase-js": "^2.45.0",
     "@types/three": "^0.187.0",
+    "@zxing/library": "^0.23.0",
+    "jsqr": "^1.4.0",
     "lucide-react": "^1.64.0",
     "next": "14.2.15",
     "react": "18.3.1",

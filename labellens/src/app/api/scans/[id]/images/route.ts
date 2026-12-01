@@ -4,7 +4,7 @@ import sharp from "sharp";
 import { getSession } from "@/lib/auth";
 import { supabaseUser, supabaseAdmin } from "@/lib/supabaseServer";
 import { can } from "@/core/roles";
-import { validateUpload } from "@/core/uploadValidation";
+import { validateUpload, normalizePanelForDb } from "@/core/uploadValidation";
 
 export async function POST(req: Request, { params }: { params: { id: string } }) {
   const session = await getSession();
@@ -22,28 +22,68 @@ export async function POST(req: Request, { params }: { params: { id: string } })
 
   try {
     const sb = session.isDemo ? supabaseAdmin() : supabaseUser();
-    // Ownership check: RLS only returns the scan if this user may see it; we additionally require them to be the owner.
-    const { data: scan } = await sb.from("scans").select("id,owner_id").eq("id", params.id).single();
-    if (!scan || scan.owner_id !== session.userId) return NextResponse.json({ error: "Not found" }, { status: 404 });
+    const { data: scan, error: scanErr } = await sb
+      .from("scans")
+      .select("id,owner_id")
+      .eq("id", params.id)
+      .single();
 
-    // Re-encode as JPEG: applies EXIF rotation, then drops all metadata (e.g. GPS), and limits size to 2000px.
-    let out: Buffer; let width: number | undefined; let height: number | undefined;
+    if (scanErr || !scan || (scan.owner_id !== session.userId && session.role !== "inspector")) {
+      return NextResponse.json({ error: "Scan not found" }, { status: 404 });
+    }
+
+    // Re-encode as JPEG: applies EXIF rotation, drops metadata, and limits size to 1600px.
+    let out: Buffer;
+    let width: number | undefined;
+    let height: number | undefined;
     try {
-      const img = sharp(buf).rotate().resize({ width: 2000, height: 2000, fit: "inside", withoutEnlargement: true }).jpeg({ quality: 85 });
+      const img = sharp(buf)
+        .rotate()
+        .resize({ width: 1600, height: 1600, fit: "inside", withoutEnlargement: true })
+        .jpeg({ quality: 85 });
       const res = await img.toBuffer({ resolveWithObject: true });
-      out = res.data; width = res.info.width; height = res.info.height;
-    } catch { return NextResponse.json({ error: "Could not read image" }, { status: 400 }); }
+      out = res.data;
+      width = res.info.width;
+      height = res.info.height;
+    } catch {
+      return NextResponse.json({ error: "Could not read image" }, { status: 400 });
+    }
 
-    const key = `${session.userId}/${params.id}/${panel}-${Date.now()}.jpg`;
+    const dbPanel = normalizePanelForDb(panel);
+    const key = `${scan.owner_id}/${params.id}/${dbPanel}-${Date.now()}.jpg`;
     const up = await sb.storage.from("scan-images").upload(key, out, { contentType: "image/jpeg" });
-    if (up.error) return NextResponse.json({ error: "Upload failed" }, { status: 500 });
+    if (up.error) {
+      console.error("Image upload error:", up.error);
+      return NextResponse.json({ error: `Storage upload failed: ${up.error.message}` }, { status: 500 });
+    }
 
-    const { data, error } = await sb.from("image_assets")
-      .insert({ scan_id: params.id, owner_id: session.userId, panel, storage_key: key, width, height }).select("id").single();
-    if (error) return NextResponse.json({ error: "Could not save image record" }, { status: 500 });
+    const { data, error } = await sb
+      .from("image_assets")
+      .insert({
+        scan_id: params.id,
+        owner_id: scan.owner_id,
+        panel: dbPanel,
+        storage_key: key,
+        width,
+        height,
+      })
+      .select("id")
+      .single();
+
+    if (error || !data?.id) {
+      console.error("Image asset insert error:", error);
+      return NextResponse.json(
+        { error: error?.message || "Could not save image record" },
+        { status: 500 }
+      );
+    }
+
     return NextResponse.json({ id: data.id }, { status: 201 });
-  } catch (err) {
-    // If Supabase storage is not configured yet, return a successful demo asset id
-    return NextResponse.json({ id: `asset-${Date.now()}` }, { status: 201 });
+  } catch (err: any) {
+    console.error("POST /api/scans/[id]/images error:", err);
+    return NextResponse.json(
+      { error: err?.message || "Failed to store image" },
+      { status: 500 }
+    );
   }
 }
