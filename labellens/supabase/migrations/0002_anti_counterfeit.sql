@@ -61,28 +61,33 @@ ALTER TABLE counterfeit_detection_logs ENABLE ROW LEVEL SECURITY;
 
 -- Product Master Templates Policies:
 -- Manufacturers can manage their own templates
+DROP POLICY IF EXISTS master_templates_manufacturer_all ON product_master_templates;
 CREATE POLICY master_templates_manufacturer_all ON product_master_templates
   FOR ALL
   USING (manufacturer_id = auth.uid())
   WITH CHECK (manufacturer_id = auth.uid());
 
 -- Inspectors can read all master templates
+DROP POLICY IF EXISTS master_templates_inspector_read ON product_master_templates;
 CREATE POLICY master_templates_inspector_read ON product_master_templates
   FOR SELECT
   USING (current_role_name() = 'inspector');
 
 -- Customers can read master templates for verification comparison
+DROP POLICY IF EXISTS master_templates_customer_read ON product_master_templates;
 CREATE POLICY master_templates_customer_read ON product_master_templates
   FOR SELECT
   USING (true);
 
 -- Counterfeit Detection Logs Policies:
 -- Inspectors can inspect all counterfeit logs
+DROP POLICY IF EXISTS counterfeit_logs_inspector_read ON counterfeit_detection_logs;
 CREATE POLICY counterfeit_logs_inspector_read ON counterfeit_detection_logs
   FOR SELECT
   USING (current_role_name() = 'inspector');
 
 -- Customers can view logs linked to their own scans
+DROP POLICY IF EXISTS counterfeit_logs_owner_read ON counterfeit_detection_logs;
 CREATE POLICY counterfeit_logs_owner_read ON counterfeit_detection_logs
   FOR SELECT
   USING (
@@ -93,12 +98,16 @@ CREATE POLICY counterfeit_logs_owner_read ON counterfeit_detection_logs
   );
 
 -- Allow authenticated users & server backend to insert detection logs
+DROP POLICY IF EXISTS counterfeit_logs_insert ON counterfeit_detection_logs;
 CREATE POLICY counterfeit_logs_insert ON counterfeit_detection_logs
   FOR INSERT
   WITH CHECK (true);
 
 -- 5. REALTIME PUBLICATION
-ALTER PUBLICATION supabase_realtime ADD TABLE counterfeit_detection_logs;
+DO $$ BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE counterfeit_detection_logs;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
 
 -- 6. SEED INITIAL GOLDEN MASTER TEMPLATES (Indian Domestic Standards)
 INSERT INTO product_master_templates (
@@ -157,5 +166,5 @@ INSERT INTO product_master_templates (
     "sodium_mg": "643"
   }'::jsonb
 )
-ON CONFLICT (official_barcode) DO NOTHING;
+ON CONFLICT (official_barcode) WHERE official_barcode IS NOT NULL DO NOTHING;
 
