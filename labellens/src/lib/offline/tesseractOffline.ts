@@ -1,21 +1,34 @@
 /**
- * tesseractOffline.ts — Local Offline Tesseract OCR Engine
+ * tesseractOffline.ts — Unified Offline Scene-Text OCR Facade
  *
- * Runs Tesseract.js entirely in the browser with a locally bundled
- * `eng.traineddata.gz` file — zero CDN or network fetches.
+ * Primary Engine: PaddleOCR PP-OCRv5 Mobile ONNX running inside a dedicated
+ * non-blocking Web Worker (`offlineOcr.worker.ts`) via WebGPU -> SIMD WASM,
+ * zero external CDN/network fetches, and automatic 90°/270° rotated statutory strip recovery.
  *
- * Pipeline:
- *   1. Auto-detect WebAssembly SIMD support and load matching local core
- *   2. Canvas preprocessing (upscale narrow images <1000px, grayscale + contrast enhancement)
- *   3. Tesseract.js recognition with IndexedDB traineddata caching (cacheMethod: "write")
- *   4. Per-panel bounding-box normalization (0-1000) and Indian Legal Metrology regex parsing
+ * Automatic Fallback Engine: Local Tesseract.js Web Worker (`/tesseract/worker.min.js`)
+ * if a legacy browser lacks OffscreenCanvas / Web Worker ONNX capabilities.
  */
 
-import type { ExtractedFieldResult, ExtractionResponse } from "@/core/geminiExtractor";
+import type { ExtractionResponse } from "@/core/geminiExtractor";
 import { normalizePanelForDb } from "@/core/uploadValidation";
-import { validateGs1BarcodeChecksum } from "@/core/fieldCanonical";
+import {
+  buildPanelSpatialRecord,
+  extractFieldsFromSpatialOcr,
+  type OfflineParseContext,
+  type PanelSpatialRecord,
+  type ParsedField,
+} from "./offlineFieldParser";
+import {
+  prewarmOfflineOcrWorker,
+  runPaddleOnnxInWorker,
+  terminateOfflineOcrWorker,
+  type OfflineOcrProgress,
+} from "./offlineOcrEngine";
 
-// ─── Types ────────────────────────────────────────────────────────────────────
+export type { OfflineOcrProgress };
+export { prewarmOfflineOcrWorker };
+
+// ─── Types (100% Backward-Compatible) ─────────────────────────────────────────
 
 export interface TesseractWordResult {
   text: string;
@@ -40,11 +53,11 @@ export interface PanelOcrRecord {
 export interface OfflineOCRResult {
   /** Full raw extracted text */
   rawText: string;
-  /** Per-word results with confidence and bounding box */
+  /** Per-word/line results with confidence (0–100) and bounding box */
   words: TesseractWordResult[];
-  /** Block-level results with confidence and bounding box */
+  /** Block/line-level results with confidence (0–100) and bounding box */
   blocks: TesseractBlockResult[];
-  /** Average confidence across all recognized words (0–100) */
+  /** Average confidence across recognized items (0–100) */
   avgConfidence: number;
   /** Processing time in milliseconds */
   processingTimeMs: number;
@@ -52,11 +65,24 @@ export interface OfflineOCRResult {
   extraction: ExtractionResponse;
   /** Fields flagged as NEEDS_REVIEW */
   reviewFlags: string[];
+  /** Active offline OCR engine used */
+  engine?: "paddle_onnx" | "tesseract_fallback";
+  /** Runtime execution provider */
+  provider?: string;
 }
 
-// ─── Canvas Preprocessing ─────────────────────────────────────────────────────
+export interface RunOfflineOcrOptions {
+  /** Verified optical barcode decoded on-device (used solely as brand/title fallback hint if front foil OCR fails) */
+  barcode?: string;
+  /** Optional consumer brand hint */
+  brandHint?: string;
+  /** Real-time non-blocking progress stream from the OCR Web Worker */
+  onProgress?: (progress: OfflineOcrProgress) => void;
+}
 
-const MAX_DIMENSION = 2000;
+// ─── Non-Blocking Canvas Helper (No Main-Thread Pixel Loops) ──────────────────
+
+const MAX_DIMENSION = 1800;
 const MIN_TARGET_WIDTH = 1200;
 
 interface PreprocessedImage {
@@ -106,6 +132,8 @@ async function preprocessImageWithDims(
 
           ctx.imageSmoothingEnabled = true;
           ctx.imageSmoothingQuality = "high";
+          // Hardware-accelerated GPU canvas filter (zero synchronous main-thread pixel loops)
+          ctx.filter = "grayscale(100%) contrast(122%)";
 
           ctx.save();
           ctx.translate(canvas.width / 2, canvas.height / 2);
@@ -114,23 +142,7 @@ async function preprocessImageWithDims(
           }
           ctx.drawImage(img, -scaledW / 2, -scaledH / 2, scaledW, scaledH);
           ctx.restore();
-
-          // Lightweight grayscale + contrast enhancement for crisp label text
-          try {
-            const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-            const data = imgData.data;
-            const contrast = 1.22;
-            for (let i = 0; i < data.length; i += 4) {
-              const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-              const boosted = Math.max(0, Math.min(255, (lum - 128) * contrast + 128));
-              data[i] = boosted;
-              data[i + 1] = boosted;
-              data[i + 2] = boosted;
-            }
-            ctx.putImageData(imgData, 0, 0);
-          } catch {
-            // If canvas is tainted, skip pixel loop and rely on drawImage output
-          }
+          ctx.filter = "none";
 
           canvas.toBlob(
             (blob) => {
@@ -158,8 +170,7 @@ async function preprocessImageWithDims(
 }
 
 /**
- * Preprocess an image blob via canvas: upscales narrow images (<1000px), applies grayscale & contrast boost,
- * and rotates/downscales oversized photos.
+ * Resize/rotate image blob using GPU-accelerated canvas drawing without main-thread pixel loops.
  */
 export async function preprocessImage(
   imageSource: Blob | string,
@@ -169,10 +180,10 @@ export async function preprocessImage(
   return res.blob;
 }
 
-// ─── Tesseract Worker Management ──────────────────────────────────────────────
+// ─── Tesseract Fallback Worker Management ─────────────────────────────────────
 
-let workerInstance: any = null;
-let workerUsesSimd = false;
+let tesseractWorkerInstance: any = null;
+let tesseractWorkerUsesSimd = false;
 
 function detectWasmSimd(): boolean {
   try {
@@ -206,507 +217,53 @@ async function createTesseractWorker(useSimd: boolean): Promise<any> {
   });
 }
 
-/**
- * Lazily initializes and caches the Tesseract worker with locally bundled
- * eng.traineddata.gz and SIMD/non-SIMD auto-selected WASM core.
- * Falls back cleanly to non-SIMD core if SIMD initialization fails.
- */
-async function getWorker(): Promise<any> {
-  if (workerInstance) return workerInstance;
+async function getTesseractWorker(): Promise<any> {
+  if (tesseractWorkerInstance) return tesseractWorkerInstance;
 
   const preferSimd = detectWasmSimd();
   try {
     const worker = await createTesseractWorker(preferSimd);
-    workerInstance = worker;
-    workerUsesSimd = preferSimd;
+    tesseractWorkerInstance = worker;
+    tesseractWorkerUsesSimd = preferSimd;
     return worker;
   } catch (simdErr) {
-    if (!preferSimd) {
-      throw simdErr;
-    }
-    console.warn("SIMD Tesseract worker initialization failed, falling back to non-SIMD core:", simdErr);
+    if (!preferSimd) throw simdErr;
     const fallbackWorker = await createTesseractWorker(false);
-    workerInstance = fallbackWorker;
-    workerUsesSimd = false;
+    tesseractWorkerInstance = fallbackWorker;
+    tesseractWorkerUsesSimd = false;
     return fallbackWorker;
   }
 }
 
-/** Terminate the cached worker (cleanup) */
+/** Terminate all cached offline OCR workers (PaddleOCR ONNX + Tesseract fallback). */
 export async function terminateWorker(): Promise<void> {
-  if (workerInstance) {
+  terminateOfflineOcrWorker();
+  if (tesseractWorkerInstance) {
     try {
-      await workerInstance.terminate();
+      await tesseractWorkerInstance.terminate();
     } catch {}
-    workerInstance = null;
+    tesseractWorkerInstance = null;
   }
 }
 
-// ─── Field Extraction from Raw OCR Text ───────────────────────────────────────
+// ─── Structured Field Extraction (Delegates to Spatial Parser) ─────────────────
 
-interface ParsedField {
-  key: string;
-  value: string | null;
-  unit: string | null;
-  confidence: number;
-  status: "ok" | "uncertain" | "missing";
-  panel_source: "front" | "ingredients" | "nutrition" | "declaration" | "unknown";
-}
-
-const BRAND_RULES: Array<{ pattern: RegExp; canonical: string }> = [
-  { pattern: /\bLAY'?S\b|laysindia|lays\.com/i, canonical: "Lay's" },
-  { pattern: /\bKURKURE\b/i, canonical: "Kurkure" },
-  { pattern: /\bBRITANNIA\b/i, canonical: "Britannia" },
-  { pattern: /\bPARLE\b/i, canonical: "Parle" },
-  { pattern: /\bHALDIRAM'?S?\b/i, canonical: "Haldiram's" },
-  { pattern: /\bSUNFEAST\b/i, canonical: "Sunfeast" },
-  { pattern: /\bBINGO\b/i, canonical: "Bingo" },
-  { pattern: /\bMAGGI\b/i, canonical: "Maggi" },
-  { pattern: /\bNESTLE\b/i, canonical: "Nestle" },
-  { pattern: /\bAMUL\b/i, canonical: "Amul" },
-  { pattern: /\bDABUR\b/i, canonical: "Dabur" },
-  { pattern: /\bMARICO\b/i, canonical: "Marico" },
-  { pattern: /\bTATA\b/i, canonical: "Tata" },
-  { pattern: /\bCADBURY\b/i, canonical: "Cadbury" },
-  { pattern: /\bOREO\b/i, canonical: "Oreo" },
-  { pattern: /\bBIKAJI\b/i, canonical: "Bikaji" },
-  { pattern: /\bITC\b/i, canonical: "ITC" },
-];
-
-const PROMO_SLOGAN_REGEX =
-  /^(?:finest\s+potatoes|tasty|new\s+pack|best\s+quality|serving\s+suggestion|made\s+with|no\s+preservatives|100%\s+real|delicious|crispy|crunchy|share\s+a\s+bag|enjoy\s+the)/i;
-
-function cleanOcrLine(raw: string): string {
-  return raw
-    .replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9)]+$/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function isPromotionalNoise(line: string): boolean {
-  const cleaned = cleanOcrLine(line);
-  if (!cleaned || cleaned.length < 3) return true;
-  if (PROMO_SLOGAN_REGEX.test(cleaned)) return true;
-  if (/^(?:for\s+feedback|or\s+call|or\s+email|ingredients|allergen|nutritional|nutrition\s+info|match\s+the|to\s+know|proprietary\s+food|mrp|mfg|pkd|use\s+by|best\s+before|net\s*(?:wt|qty|weight))/i.test(cleaned)) {
-    return true;
-  }
-  return false;
-}
-
-function splitOcrByPanel(rawText: string): {
-  frontText: string;
-  ingredientsText: string;
-  nutritionText: string;
-  declarationText: string;
-  fullPackText: string;
-  allText: string;
-} {
-  const normalized = rawText.replace(/\r\n/g, "\n");
-  const buckets: Record<string, string[]> = {
-    FRONT: [],
-    INGREDIENTS: [],
-    NUTRITION: [],
-    DECLARATION: [],
-    FULL_PACK: [],
-  };
-
-  let current = "FULL_PACK";
-  for (const line of normalized.split("\n")) {
-    const marker = line.match(/^---\s*([A-Z_]+)\s*---\s*$/);
-    if (marker) {
-      current = marker[1] in buckets ? marker[1] : "FULL_PACK";
-      continue;
-    }
-    buckets[current].push(line);
-  }
-
-  return {
-    frontText: buckets.FRONT.join("\n"),
-    ingredientsText: buckets.INGREDIENTS.join("\n"),
-    nutritionText: buckets.NUTRITION.join("\n"),
-    declarationText: buckets.DECLARATION.join("\n"),
-    fullPackText: buckets.FULL_PACK.join("\n"),
-    allText: normalized.replace(/^---\s*[A-Z_]+\s*---\s*$/gm, ""),
-  };
-}
-
-/**
- * Extracts structured fields from raw OCR text using resilient regex patterns
- * for Indian packaged food labels (Legal Metrology / FSSAI formats).
- */
 export function extractFieldsFromText(
   rawText: string,
-  avgConfidence: number
+  avgConfidence: number,
+  context?: OfflineParseContext
 ): {
   fields: ParsedField[];
   reviewFlags: string[];
   brand?: string | null;
   vegStatus?: "veg" | "non_veg" | "uncertain";
 } {
-  const sections = splitOcrByPanel(rawText);
-  const text = sections.allText;
-  const fields: ParsedField[] = [];
-  const reviewFlags: string[] = [];
-
-  const baseConf =
-    avgConfidence <= 0 ? 0 : Math.max(0, Math.min(avgConfidence / 100, 0.95));
-  const confThreshold = 0.6;
-
-  function addField(
-    key: string,
-    value: string | null,
-    unit: string | null,
-    panel: ParsedField["panel_source"],
-    overrideConf?: number
-  ) {
-    const conf = value ? (overrideConf ?? baseConf) : 0;
-    const status: ParsedField["status"] =
-      !value ? "missing" : conf < confThreshold ? "uncertain" : "ok";
-    if (status === "uncertain" || status === "missing") {
-      reviewFlags.push(key);
-    }
-    fields.push({ key, value, unit, confidence: conf, status, panel_source: panel });
-  }
-
-  // --- Brand (scan front panel first, then full text/URL hints, falling back to parent company only if absent) ---
-  const detectBrandInText = (haystack: string): string | null => {
-    for (const rule of BRAND_RULES) {
-      if (rule.pattern.test(haystack)) return rule.canonical;
-    }
-    return null;
-  };
-  const detectedBrand =
-    detectBrandInText(sections.frontText) ||
-    detectBrandInText(sections.fullPackText) ||
-    detectBrandInText(text) ||
-    (/\bPEPSICO\b/i.test(text) ? "PepsiCo" : null);
-
-  if (detectedBrand) {
-    addField("brand", detectedBrand, null, "front");
-  }
-
-  // --- Category (Proprietary Food descriptor belongs strictly to category, single-line) ---
-  const proprietaryMatch = text.match(
-    /(?:PROPRIETARY\s+FOOD|FOOD\s+CATEGORY)[:\- \t]+([A-Z0-9][A-Za-z0-9 ,&().\-]{3,60})/i
-  );
-  if (proprietaryMatch?.[1]) {
-    addField("category", cleanOcrLine(proprietaryMatch[1]), null, "front");
-  }
-
-  // --- Product / Commodity Name (strictly prioritize Front/Full-Pack brand + flavor over back-panel category) ---
-  const primaryFrontSource = sections.frontText.trim() || sections.fullPackText.trim();
-  const frontLines = primaryFrontSource
-    .split("\n")
-    .map(cleanOcrLine)
-    .filter((l) => l.length >= 4 && !isPromotionalNoise(l) && (l.match(/[A-Za-z]{2,}/g) || []).length >= 1);
-
-  const flavorMatch = primaryFrontSource.match(
-    /((?:AMERICAN\s+STYLE|CLASSIC|MAGIC\s+MASALA|SPANISH|HOT\s+'?N'?\s+SWEET|CREAM\s*&\s*ONION)[A-Za-z0-9\s&'\-]{2,50})/i
-  );
-
-  let detectedProductName: string | null = null;
-  if (frontLines.length > 0) {
-    // Combine up to 2 clean front lines (e.g. brand/flavor + sub-descriptor like Potato Chips)
-    const candidateLines = frontLines
-      .filter((l) => !/^(?:potato\s+fritters|namkeen|salted\s+snacks)$/i.test(l))
-      .slice(0, 2);
-    const combinedFront = candidateLines.join(" ").trim();
-    if (combinedFront) {
-      if (
-        detectedBrand &&
-        !combinedFront.toLowerCase().includes(detectedBrand.toLowerCase().replace(/'/g, "")) &&
-        !combinedFront.toLowerCase().includes(detectedBrand.toLowerCase())
-      ) {
-        detectedProductName = `${detectedBrand} ${combinedFront}`;
-      } else {
-        detectedProductName = combinedFront;
-      }
-    }
-  }
-
-  if (!detectedProductName && flavorMatch?.[1]) {
-    const cleanFlavor = cleanOcrLine(flavorMatch[1]);
-    detectedProductName =
-      detectedBrand && !cleanFlavor.toLowerCase().includes(detectedBrand.toLowerCase())
-        ? `${detectedBrand} ${cleanFlavor}`
-        : cleanFlavor;
-  }
-
-  if (!detectedProductName) {
-    const fallbackLines = text
-      .split("\n")
-      .map(cleanOcrLine)
-      .filter(
-        (l) =>
-          l.length >= 10 &&
-          (l.match(/[A-Za-z]{4,}/g) || []).length >= 2 &&
-          !isPromotionalNoise(l) &&
-          !/^(?:potato\s+fritters|namkeen|salted\s+snacks)$/i.test(l)
-      );
-    detectedProductName = fallbackLines[0] || (proprietaryMatch?.[1] ? cleanOcrLine(proprietaryMatch[1]) : null);
-  }
-  addField("product_name", detectedProductName, null, "front");
-
-  // --- MRP ---
-  const mrpMatch =
-    text.match(
-      /(?:M\.?R\.?P\.?|Maximum\s+Retail\s+Price|MARR?S|VRP|MRB)[.,:\s]*(?:Rs[.,]?|INR|₹)?\s*(\d+(?:[.,]\d{1,2})?)\s*(?:\/-)?/i
-    ) ||
-    text.match(/(?:Rs[.,]?|₹)\s*(\d+(?:[.,]\d{1,2})?)\s*(?:\/-|\.)?\s*\(?\s*INCL/i) ||
-    text.match(
-      /\b(\d{1,4}(?:\.\d{1,2})?)\s*(?:\/-)?\s*\(\s*INCL(?:USIVE)?\.?\s*(?:OF\s*)?ALL\s*TAX/i
-    );
-  if (mrpMatch) {
-    const mrpVal = mrpMatch[1].replace(/,/g, "");
-    const hasIncl = /INCL(?:USIVE)?\.?\s*(?:OF\s*)?ALL\s*TAX/i.test(text);
-    addField(
-      "mrp",
-      hasIncl ? `₹${mrpVal} (incl. of all taxes)` : `₹${mrpVal}`,
-      null,
-      "declaration"
-    );
-  } else {
-    addField("mrp", null, null, "declaration");
-  }
-
-  // --- Unit Sale Price (USP) ---
-  const uspMatch =
-    text.match(
-      /(?:UNIT\s*SALE\s*PRICE|USP)[:\s]*(?:Rs[.,]?|₹)?\s*(\d+(?:\.\d{1,2})?)\s*(?:\/-)?\s*(?:PER|\/)\s*(g|kg|ml|l|unit|pc)\b/i
-    ) ||
-    text.match(
-      /(?:Rs[.,]?|₹)\s*(\d+(?:\.\d{1,2})?)\s*(?:\/-)?\s*(?:PER|\/)\s*(g|kg|ml|l|unit|pc)\b/i
-    );
-  if (uspMatch) {
-    addField(
-      "unit_sale_price",
-      `₹${uspMatch[1]} per ${uspMatch[2].toLowerCase()}`,
-      null,
-      "declaration"
-    );
-  }
-
-  // --- Net Quantity / Serve Size ---
-  const netQtySource = sections.frontText || sections.declarationText || text;
-  const netQtyMatch =
-    netQtySource.match(
-      /(?:Net\s*(?:Wt|Weight|Qty|Quantity|Content)|Pack\s*<?)[.:\s]*(\d+(?:\.\d+)?)\s*(g|gm|gms|kg|ml|l|ltr|litre|pieces?|pcs?|nos?)\b/i
-    ) ||
-    text.match(
-      /(?:Net\s*(?:Wt|Weight|Qty|Quantity|Content)|Pack\s*<?)[.:\s]*(\d+(?:\.\d+)?)\s*(g|gm|gms|kg|ml|l|ltr|litre|pieces?|pcs?|nos?)\b/i
-    ) ||
-    (sections.frontText || sections.declarationText).match(/\b(\d{2,4}(?:\.\d+)?)\s*(g|gm|gms|kg|ml|l)\b/i);
-  if (netQtyMatch) {
-    const unit = netQtyMatch[2]
-      .toLowerCase()
-      .replace(/^gm$|^gms$/, "g")
-      .replace(/^ltr$|^litre$/, "l")
-      .replace(/^pieces?$|^pcs?$|^nos?$/, "count");
-    addField("net_quantity", netQtyMatch[1], unit, "front");
-  } else {
-    addField("net_quantity", null, null, "front");
-  }
-
-  const serveSizeMatch = text.match(/SERVE\s*SIZE[:\s]*(\d+(?:\.\d+)?\s*(?:g|ml))/i);
-  if (serveSizeMatch) {
-    addField("serving_size", serveSizeMatch[1], null, "nutrition");
-  }
-
-  // --- FSSAI License & Multi-Plant Unit License (N1-N5) ---
-  const unitLicenseMatch = text.match(
-    /(?:N[1-5]|Unit)\s*(?:Lic\.?\s*No\.?|License\s*No\.?|FSSAI)?[:\s\-]*(\d{14})/i
-  );
-  if (unitLicenseMatch) {
-    addField("unit_fssai_license_n3", unitLicenseMatch[1], null, "declaration");
-  }
-
-  const fssaiMatch = text.match(
-    /(?:FSSAI|Mkt\.?\s*Lic\.?\s*No\.?|Lic\.?\s*No\.?|License\s*No\.?)[:\s]*(\d{14})/i
-  );
-  if (fssaiMatch) {
-    addField("fssai_license", fssaiMatch[1], null, "declaration");
-  } else {
-    const standalone14 = Array.from(text.matchAll(/\b(\d{14})\b/g))
-      .map((m) => m[1])
-      .find((num) => num !== unitLicenseMatch?.[1]);
-    if (standalone14) {
-      addField("fssai_license", standalone14, null, "declaration");
-    } else {
-      addField("fssai_license", null, null, "declaration");
-    }
-  }
-
-  // --- Barcode (scan all 8/12/13-digit candidates, normalize O/I/S confusions, validate GS1 check digit) ---
-  const textWithoutLic = text
-    .replace(/(?:Lic[.,]?\s*No[.,]?|FSSAI|N[1-5]:)[^\n]*/gi, " ")
-    .replace(/\b10[03]\d{10,11}\b/g, " ");
-
-  const normalizeBarcodeChars = (raw: string) =>
-    raw
-      .replace(/[Oo]/g, "0")
-      .replace(/[Il|]/g, "1")
-      .replace(/[Ss]/g, "5")
-      .replace(/\s+/g, "");
-
-  const rawBarcodeCandidates = Array.from(
-    textWithoutLic.matchAll(/(?:^|[^\dA-Za-z])([0-9OoIlSs][0-9OoIlSs ]{7,16}[0-9OoIlSs])(?=$|[^\dA-Za-z])/g)
-  )
-    .map((m) => normalizeBarcodeChars(m[1]))
-    .filter((d) => /^\d+$/.test(d) && (d.length === 13 || d.length === 12 || d.length === 8));
-
-  const validGs1Barcode = rawBarcodeCandidates.find((d) => validateGs1BarcodeChecksum(d).valid);
-  const fallback890 = rawBarcodeCandidates.find((d) => d.length === 13 && d.startsWith("890"));
-  const chosenBarcode = validGs1Barcode || fallback890 || null;
-  if (chosenBarcode) {
-    addField("barcode", chosenBarcode, null, "declaration");
-  }
-
-  // --- Manufacturer / Packer / Marketer Address ---
-  const addressBlockMatch = text.match(
-    /(PEPSICO\s+IND[^\n]*(?:\n[^\n]{4,80}){0,2}|[A-Z][A-Z0-9\s.,&\-]{4,80}(?:PVT\.?\s*LTD\.?|HOLDINGS|FOODS|INDUSTRIES)[^\n]*(?:\n[^\n]*(?:PIN|INDIA|HARYANA|BENGALURU|MUMBAI|DELHI|\d{6})[^\n]*)?|\b[A-Z]{4,}\s*-\s*\d{6}[^\n]*)/i
-  );
-  const mfgMatch = text.match(
-    /\b(?:M(?:fg|ig|io)\.?|Manufactured|Packed|Marketed|Imported)\s*(?:&\s*(?:Mkt|Packed)\.?|by)?[:\s]+([^\n]{5,140}(?:\n[^\n]{5,100})?)/i
-  );
-  const rawMfg = mfgMatch?.[1]?.replace(/\n/g, ", ").trim();
-  const rawAddr = addressBlockMatch?.[1]?.replace(/\n/g, ", ").trim();
-  const mfgVal =
-    (rawAddr && rawAddr.length >= (rawMfg?.length || 0) ? rawAddr : rawMfg) ||
-    rawAddr ||
-    rawMfg ||
-    null;
-  addField("manufacturer_address", mfgVal, null, "declaration");
-
-  // --- Customer Care / Consumer Services ---
-  const custCareParts: string[] = [];
-  const phoneMatch = text.match(/\b(180\d[\s\-]?\d{2,4}[\s\-]?\d{3,5})\b/);
-  const emailMatch = text.match(/\b([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})\b/i);
-  const custLineMatch = text.match(
-    /(?:Customer\s*Care|Consumer\s*(?:Care|Services|Complaints?|Helpline)|Toll\s*Free|CALL\s+US\s+AT|FEEDBACK)[:\s@]*([^\n]{5,100})/i
-  );
-  if (phoneMatch) custCareParts.push(phoneMatch[1].trim());
-  if (emailMatch) custCareParts.push(emailMatch[1].trim());
-  if (custCareParts.length === 0 && custLineMatch) custCareParts.push(custLineMatch[1].trim());
-  if (custCareParts.length > 0) {
-    addField("customer_care", custCareParts.join(" | "), null, "declaration");
-  }
-
-  // --- Date of Manufacture & Use By / Best Before ---
-  const dateSource = sections.declarationText || text;
-  const mfdUseByPair =
-    dateSource.match(/(\d{1,2}\/\d{1,2}\/\d{2,4})\s*[&,\s]+\s*(\d{1,2}\/\d{1,2}\/\d{2,4})/) ||
-    text.match(/(\d{1,2}\/\d{1,2}\/\d{2,4})\s*[&,\s]+\s*(\d{1,2}\/\d{1,2}\/\d{2,4})/);
-  const domMatch =
-    dateSource.match(
-      /(?:Date\s*of\s*(?:Mfg|Manufacturing|Manufacture|Packing|Pack)|Mfg\.?\s*(?:Dt|Date)|MFD|DOM|PKD)[.:\s&A-Z]*(\d{1,2}[\s/.\-]\d{1,2}[\s/.\-]\d{2,4}|\w{3,9}\s+\d{2,4})/i
-    ) ||
-    text.match(
-      /(?:Date\s*of\s*(?:Mfg|Manufacturing|Manufacture|Packing|Pack)|Mfg\.?\s*(?:Dt|Date)|MFD|DOM|PKD)[.:\s&A-Z]*(\d{1,2}[\s/.\-]\d{1,2}[\s/.\-]\d{2,4}|\w{3,9}\s+\d{2,4})/i
-    );
-  const bbMatch =
-    dateSource.match(
-      /(?:Best\s*Before|Exp(?:iry)?\.?\s*(?:Date)?|Use\s*By|BB)[.:\s]*(\d{1,2}[\s/.\-]\d{1,2}[\s/.\-]\d{2,4}|\d+\s*months?\s*from\s*(?:mfg|manufacture|packing|packaging|DOM))/i
-    ) ||
-    text.match(
-      /(?:Best\s*Before|Exp(?:iry)?\.?\s*(?:Date)?|Use\s*By|BB)[.:\s]*(\d{1,2}[\s/.\-]\d{1,2}[\s/.\-]\d{2,4}|\d+\s*months?\s*from\s*(?:mfg|manufacture|packing|packaging|DOM))/i
-    );
-
-  addField(
-    "date_of_manufacture",
-    domMatch?.[1]?.trim() || mfdUseByPair?.[1] || null,
-    null,
-    "declaration"
-  );
-  addField(
-    "best_before",
-    mfdUseByPair?.[2] || bbMatch?.[1]?.trim() || null,
-    null,
-    "declaration"
-  );
-
-  // --- Batch Number (supports multi-segment/space-separated Indian inkjet codes on same line) ---
-  const batchMatch =
-    dateSource.match(
-      /(?:Batch|Lot|B[.,]?[ \t]*No)[.:; \t]+([A-Z0-9/.\-◊#]+(?:[ \t]+[A-Z0-9/.\-◊#]+){0,2})/i
-    ) ||
-    text.match(
-      /(?:Batch|Lot|B[.,]?[ \t]*No)[.:; \t]+([A-Z0-9/.\-◊#]+(?:[ \t]+[A-Z0-9/.\-◊#]+){0,2})/i
-    );
-  if (batchMatch) {
-    addField("batch_number", batchMatch[1].trim(), null, "declaration");
-  }
-
-  // --- Ingredients ---
-  const ingMatch =
-    text.match(
-      /\b(?:INGRED[A-Z]*|JGREDIENTS?)\b[:\s]+([\s\S]{10,800}?)(?=\n\s*(?:Nutritio|Sutrtion|Allergen|Llergen|En\s+Advice|Contains|FSSAI|MRP|Best|Mfg|For\s+feedback|$))/i
-    ) ||
-    text.match(
-      /(?:^|\n)\s*(?:ENTS?[:\s]+)?((?:Potat[oc]|Wheat|Sugar|Milk|Salt|Water|Rice|Corn|Edible|Refined|Cocoa|Oats|Maida)\s*\(\d+%\)[\s\S]{10,700}?)(?=\n\s*(?:Nutritio|Sutrtion|Allergen|Llergen|En\s+Advice|Contains|FSSAI|MRP|$))/i
-    );
-  if (ingMatch) {
-    addField("ingredients", ingMatch[1].replace(/\n/g, " ").trim(), null, "ingredients");
-  }
-
-  // --- Allergens ---
-  const allergenMatch = text.match(
-    /(?:(?:A?LLERGEN|EN)\s*(?:ADVICE|INFO(?:RMATION)?|WARNING|DECLARATION)[:\s]*([^\n]{4,200})|(Contains\s+(?:Soy|Milk|Wheat|Peanuts?|Tree\s*Nuts|Gluten|Eggs?|Fish|Mustard)[^\n]{0,120}))/i
-  );
-  const allergenVal = (allergenMatch?.[1] || allergenMatch?.[2])?.trim();
-  if (allergenVal) {
-    addField("allergens", allergenVal, null, "ingredients");
-  }
-
-  // --- Nutrition fields ---
-  // Energy: explicitly match kcal/keal/cal before falling back to generic number (avoiding kJ misreads)
-  const energyKcalMatch =
-    text.match(/(?:Energy|Calories?)[^\n]{0,40}?(\d+(?:\.\d+)?)\s*(?:kcal|keal|cal)\b/i) ||
-    text.match(/(?:Energy|Calories?)[:|\s]+(\d+(?:\.\d+)?)(?!\s*k?j\b)/i);
-  if (energyKcalMatch) {
-    addField("energy_kcal", energyKcalMatch[1], "kcal", "nutrition");
-  }
-
-  // Total Sugars: match "Total Sugars" explicitly or standalone "Sugars" not preceded by "Added"
-  const totalSugarMatch =
-    text.match(/Total\s*Sugar[s]?[:|\s]*(\d+(?:\.\d+)?)\s*g?/i) ||
-    text.match(/(?:^|\n)\s*(?!Added\s+)Sugar[s]?[:|\s]*(\d+(?:\.\d+)?)\s*g?/i);
-  if (totalSugarMatch) {
-    addField("total_sugar_g", totalSugarMatch[1], "g", "nutrition");
-  }
-
-  const nutritionPatterns: [string, RegExp, string][] = [
-    ["total_fat_g", /(?:Total\s*Fat)[:|\s]*(\d+(?:\.\d+)?)\s*g?/i, "g"],
-    ["saturated_fat_g", /(?:Saturated\s*Fat)[^0-9\n]{0,6}(\d+(?:\.\d+)?)\s*g?/i, "g"],
-    ["trans_fat_g", /(?:Trans\s*Fat)[:|\s]*(\d+(?:\.\d+)?)\s*g?/i, "g"],
-    ["carbohydrates_g", /(?:(?:Total\s*)?Carbohydrate[s]?)[:|\s]*(\d+(?:\.\d+)?)\s*g?/i, "g"],
-    ["added_sugar_g", /(?:Added\s*Sugar[s]?)[:|\s]*(\d+(?:\.\d+)?)\s*g?/i, "g"],
-    ["protein_g", /(?:Protein[s]?)[:|\s]*(\d+(?:\.\d+)?)\s*g?/i, "g"],
-    ["sodium_mg", /(?:Sodium)[:|\s]*(\d+(?:\.\d+)?)\s*(?:mg)?/i, "mg"],
-    ["dietary_fiber_g", /(?:(?:Dietary\s*)?Fib[er]+)[:|\s]*(\d+(?:\.\d+)?)\s*g?/i, "g"],
-    ["cholesterol_mg", /(?:Cholesterol)[:|\s]*(\d+(?:\.\d+)?)\s*(?:mg)?/i, "mg"],
-  ];
-
-  for (const [key, pattern, unit] of nutritionPatterns) {
-    const m = text.match(pattern);
-    if (m) {
-      addField(key, m[1], unit, "nutrition");
-    }
-  }
-
-  // --- Veg/Non-veg (best-effort text heuristic; mark for review) ---
-  const vegMatch = text.match(/\b(vegetarian|non[\s-]*vegetarian|veg|non[\s-]*veg)\b/i);
-  const vegStatus: "veg" | "non_veg" | "uncertain" = vegMatch
-    ? vegMatch[1].toLowerCase().includes("non")
-      ? "non_veg"
-      : "veg"
-    : "uncertain";
-
-  return { fields, reviewFlags, brand: detectedBrand, vegStatus };
+  return extractFieldsFromSpatialOcr(rawText, avgConfidence, context);
 }
 
-// ─── Main OCR Function ────────────────────────────────────────────────────────
+// ─── Tesseract Fallback Execution ─────────────────────────────────────────────
 
-function scoreOcrResult(data: any): number {
+function scoreTesseractResult(data: any): number {
   const words: any[] = data?.words || [];
   const goodWords = words.filter(
     (w) =>
@@ -717,26 +274,21 @@ function scoreOcrResult(data: any): number {
   return goodWords.length * 10 + (typeof data?.confidence === "number" ? data.confidence : 0);
 }
 
-/**
- * Run full offline OCR extraction on one or more images.
- * Automatically probes 90° / 270° rotation when a panel has low initial readability at 0°.
- * Normalizes each field's bounding box against its own panel image's exact dimensions.
- */
-export async function runOfflineOCR(
-  images: { panel: string; dataUrl: string }[]
-): Promise<OfflineOCRResult> {
-  const startTime = performance.now();
-
-  if (images.length === 0) {
-    throw new Error("No images provided for offline OCR.");
-  }
-
-  let worker = await getWorker();
-
-  let combinedText = "";
+async function runTesseractFallback(
+  images: { panel: string; dataUrl: string }[],
+  onProgress?: (progress: OfflineOcrProgress) => void
+): Promise<{
+  panelRecords: PanelSpatialRecord[];
+  words: TesseractWordResult[];
+  blocks: TesseractBlockResult[];
+  combinedText: string;
+  avgConfidence: number;
+}> {
+  let worker = await getTesseractWorker();
+  const panelRecords: PanelSpatialRecord[] = [];
   const allWords: TesseractWordResult[] = [];
   const allBlocks: TesseractBlockResult[] = [];
-  const panelRecords: PanelOcrRecord[] = [];
+  let combinedText = "";
   let totalConfidence = 0;
   let wordCount = 0;
 
@@ -760,12 +312,11 @@ export async function runOfflineOCR(
       const result = await worker.recognize(input);
       return { result, width, height };
     } catch (recErr) {
-      if (workerUsesSimd) {
-        console.warn("SIMD worker recognition failed, retrying with non-SIMD core:", recErr);
+      if (tesseractWorkerUsesSimd) {
         await terminateWorker();
         worker = await createTesseractWorker(false);
-        workerInstance = worker;
-        workerUsesSimd = false;
+        tesseractWorkerInstance = worker;
+        tesseractWorkerUsesSimd = false;
         const result = await worker.recognize(input);
         return { result, width, height };
       }
@@ -773,41 +324,61 @@ export async function runOfflineOCR(
     }
   }
 
-  for (const image of images) {
+  for (let i = 0; i < images.length; i++) {
+    const image = images[i];
+    onProgress?.({
+      stage: "fallback_tesseract",
+      panel: image.panel,
+      percent: 15 + Math.round((i / Math.max(1, images.length)) * 75),
+      message: `Reading ${image.panel} panel (Tesseract fallback)...`,
+    });
+
     let best = await recognizeWithRotation(image.dataUrl, 0);
-    let bestScore = scoreOcrResult(best.result?.data);
+    let bestScore = scoreTesseractResult(best.result?.data);
     const initialConf = best.result?.data?.confidence ?? 0;
 
     if (bestScore < 850 || initialConf < 58) {
       for (const angle of [270, 90] as const) {
         try {
           const candidate = await recognizeWithRotation(image.dataUrl, angle);
-          const candidateScore = scoreOcrResult(candidate.result?.data);
+          const candidateScore = scoreTesseractResult(candidate.result?.data);
           if (candidateScore > bestScore * 1.1) {
             best = candidate;
             bestScore = candidateScore;
           }
         } catch {
-          // Keep current best result if orientation probe fails
+          // Keep current best
         }
       }
     }
 
     const bestResult = best.result;
-    if (bestResult?.data?.text) {
-      combinedText += `\n--- ${image.panel.toUpperCase()} ---\n${bestResult.data.text}\n`;
-    }
-
     let panelWidth = best.width;
     let panelHeight = best.height;
-    const panelWords: TesseractWordResult[] = [];
+    const spatialLines: Array<{
+      text: string;
+      confidence: number;
+      bbox: { x0: number; y0: number; x1: number; y1: number };
+    }> = [];
+
+    if (bestResult?.data?.lines) {
+      for (const l of bestResult.data.lines) {
+        if (l?.bbox) {
+          panelWidth = Math.max(panelWidth, l.bbox.x1 || 1);
+          panelHeight = Math.max(panelHeight, l.bbox.y1 || 1);
+        }
+        if (l?.text?.trim()) {
+          spatialLines.push({
+            text: l.text.trim(),
+            confidence: Math.max(0, Math.min(1, (Number(l.confidence) || 0) / 100)),
+            bbox: l.bbox || { x0: 0, y0: 0, x1: panelWidth, y1: 32 },
+          });
+        }
+      }
+    }
 
     if (bestResult?.data?.blocks) {
       for (const b of bestResult.data.blocks) {
-        if (b?.bbox) {
-          panelWidth = Math.max(panelWidth, b.bbox.x1 || 1);
-          panelHeight = Math.max(panelHeight, b.bbox.y1 || 1);
-        }
         allBlocks.push({
           text: b.text || "",
           confidence: typeof b.confidence === "number" ? b.confidence : 0,
@@ -822,92 +393,122 @@ export async function runOfflineOCR(
           panelWidth = Math.max(panelWidth, w.bbox.x1 || 1);
           panelHeight = Math.max(panelHeight, w.bbox.y1 || 1);
         }
-        const wordItem: TesseractWordResult = {
+        allWords.push({
           text: w.text,
           confidence: w.confidence,
           bbox: w.bbox,
-        };
-        panelWords.push(wordItem);
-        allWords.push(wordItem);
+        });
         totalConfidence += w.confidence;
         wordCount++;
       }
     }
 
-    panelRecords.push({
-      panel: image.panel,
-      dbPanel: normalizePanelForDb(image.panel),
-      width: Math.max(1, panelWidth),
-      height: Math.max(1, panelHeight),
-      words: panelWords,
-    });
+    const rec = buildPanelSpatialRecord(image.panel, panelWidth, panelHeight, spatialLines);
+    panelRecords.push(rec);
+    const panelText = bestResult?.data?.text || rec.rawText;
+    if (panelText) {
+      combinedText += `\n--- ${image.panel.toUpperCase()} ---\n${panelText}\n`;
+    }
   }
 
-  const avgConfidence = wordCount > 0 ? totalConfidence / wordCount : 0;
-  const { fields, reviewFlags, brand: detectedBrand, vegStatus } = extractFieldsFromText(
+  return {
+    panelRecords,
+    words: allWords,
+    blocks: allBlocks,
     combinedText,
-    avgConfidence
-  );
+    avgConfidence: wordCount > 0 ? totalConfidence / wordCount : 0,
+  };
+}
 
-  // Per-panel bounding-box & confidence matching (normalized 0-1000 against that panel's own image dimensions)
-  function findFieldBBox(
-    val: string | null,
-    panelSource: ParsedField["panel_source"]
-  ): {
-    bbox?: [number, number, number, number];
-    confidence?: number;
-  } {
-    if (!val || panelRecords.length === 0) return {};
-    const tokens = val
-      .toLowerCase()
-      .replace(/[₹.,:;()]/g, " ")
-      .split(/\s+/)
-      .filter((t) => t.length >= 2)
-      .slice(0, 4);
-    if (tokens.length === 0) return {};
+// ─── Main Offline OCR Entrypoint ──────────────────────────────────────────────
 
-    // Strictly scope bounding boxes to the matching panel (or full_pack single-image captures)
-    const searchOrder =
-      panelSource !== "unknown"
-        ? panelRecords.filter(
-            (p) => p.dbPanel === panelSource || p.panel === panelSource || p.panel === "full_pack"
-          )
-        : panelRecords;
-    if (searchOrder.length === 0) return {};
+/**
+ * Run full offline scene-text OCR extraction on one or more packaging panels.
+ * Runs PaddleOCR PP-OCRv5 Mobile ONNX inside a dedicated non-blocking Web Worker
+ * with automatic rotated statutory strip recovery and calibrated confidence.
+ * Falls back cleanly to local Tesseract worker if ONNX Worker fails on any device.
+ */
+export async function runOfflineOCR(
+  images: { panel: string; dataUrl: string }[],
+  options: RunOfflineOcrOptions = {}
+): Promise<OfflineOCRResult> {
+  const startTime = performance.now();
 
-    let bestPanel: PanelOcrRecord | null = null;
-    let bestMatched: TesseractWordResult[] = [];
+  if (images.length === 0) {
+    throw new Error("No images provided for offline OCR.");
+  }
 
-    for (const rec of searchOrder) {
-      const matched = rec.words.filter((w) => {
-        const wt = w.text.toLowerCase().replace(/[₹.,:;()]/g, "");
-        return wt.length >= 2 && tokens.some((tok) => wt.includes(tok) || tok.includes(wt));
-      });
-      if (matched.length > bestMatched.length) {
-        bestMatched = matched;
-        bestPanel = rec;
+  let panelRecords: PanelSpatialRecord[] = [];
+  let words: TesseractWordResult[] = [];
+  let blocks: TesseractBlockResult[] = [];
+  let combinedText = "";
+  let avgConfidence = 0;
+  let engine: "paddle_onnx" | "tesseract_fallback" = "paddle_onnx";
+  let provider = "wasm";
+
+  try {
+    const onnxRes = await runPaddleOnnxInWorker(images, options.onProgress);
+    engine = onnxRes.engine;
+    provider = onnxRes.provider;
+
+    let confSum = 0;
+    let lineCount = 0;
+    const textParts: string[] = [];
+
+    for (const p of onnxRes.panels) {
+      const rec = buildPanelSpatialRecord(p.panel, p.width, p.height, p.lines);
+      panelRecords.push(rec);
+
+      const panelBody = rec.rawText || p.rawText;
+      if (panelBody) {
+        textParts.push(`--- ${p.panel.toUpperCase()} ---\n${panelBody}`);
+      }
+
+      for (const l of p.lines) {
+        const conf100 = Math.round(l.confidence * 1000) / 10;
+        words.push({ text: l.text, confidence: conf100, bbox: l.bbox });
+        blocks.push({ text: l.text, confidence: conf100, bbox: l.bbox });
+        confSum += conf100;
+        lineCount++;
       }
     }
 
-    if (!bestPanel || bestMatched.length === 0) return {};
+    combinedText = textParts.join("\n\n");
+    avgConfidence = lineCount > 0 ? confSum / lineCount : 0;
+  } catch (onnxErr) {
+    console.warn("PaddleOCR ONNX Web Worker unavailable, falling back to local Tesseract worker:", onnxErr);
+    engine = "tesseract_fallback";
+    provider = "tesseract-wasm";
 
-    const x0 = Math.min(...bestMatched.map((m) => m.bbox.x0));
-    const y0 = Math.min(...bestMatched.map((m) => m.bbox.y0));
-    const x1 = Math.max(...bestMatched.map((m) => m.bbox.x1));
-    const y1 = Math.max(...bestMatched.map((m) => m.bbox.y1));
-    const wordAvg =
-      bestMatched.reduce((acc, m) => acc + m.confidence, 0) / bestMatched.length / 100;
+    options.onProgress?.({
+      stage: "fallback_tesseract",
+      percent: 12,
+      message: "Using local Tesseract fallback worker...",
+    });
 
-    return {
-      bbox: [
-        Math.max(0, Math.min(1000, Math.round((y0 / bestPanel.height) * 1000))),
-        Math.max(0, Math.min(1000, Math.round((x0 / bestPanel.width) * 1000))),
-        Math.max(0, Math.min(1000, Math.round((y1 / bestPanel.height) * 1000))),
-        Math.max(0, Math.min(1000, Math.round((x1 / bestPanel.width) * 1000))),
-      ],
-      confidence: Math.max(0, Math.min(1, wordAvg)),
-    };
+    const tess = await runTesseractFallback(images, options.onProgress);
+    panelRecords = tess.panelRecords;
+    words = tess.words;
+    blocks = tess.blocks;
+    combinedText = tess.combinedText;
+    avgConfidence = tess.avgConfidence;
   }
+
+  options.onProgress?.({
+    stage: "verifying_rules",
+    percent: 96,
+    message: "Verifying rules...",
+  });
+
+  const { fields, reviewFlags, brand: detectedBrand, vegStatus } = extractFieldsFromSpatialOcr(
+    combinedText,
+    avgConfidence,
+    {
+      barcode: options.barcode,
+      brandHint: options.brandHint,
+      panelRecords,
+    }
+  );
 
   const productName = fields.find((f) => f.key === "product_name")?.value || null;
   const brand = detectedBrand || fields.find((f) => f.key === "brand")?.value || null;
@@ -925,32 +526,28 @@ export async function runOfflineOCR(
       category,
       veg_non_veg: vegStatus || "uncertain",
     },
-    fields: fields.map((f) => {
-      const match = findFieldBBox(f.value, f.panel_source);
-      const conf = match.confidence ?? f.confidence;
-      const status: "ok" | "uncertain" | "missing" =
-        !f.value ? "missing" : conf < 0.6 ? "uncertain" : f.status;
-      return {
-        key: f.key,
-        value: f.value,
-        unit: f.unit,
-        confidence: conf,
-        status,
-        panel_source: f.panel_source,
-        bounding_box: match.bbox,
-      };
-    }),
+    fields: fields.map((f) => ({
+      key: f.key,
+      value: f.value,
+      unit: f.unit,
+      confidence: f.confidence,
+      status: f.status,
+      panel_source: f.panel_source,
+      bounding_box: f.bounding_box,
+    })),
   };
 
   const processingTimeMs = Math.round(performance.now() - startTime);
 
   return {
     rawText: combinedText.trim(),
-    words: allWords,
-    blocks: allBlocks,
+    words,
+    blocks,
     avgConfidence,
     processingTimeMs,
     extraction,
     reviewFlags,
+    engine,
+    provider,
   };
 }

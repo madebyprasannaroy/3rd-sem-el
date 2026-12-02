@@ -2,11 +2,19 @@
 // Caches local Tesseract worker, WASM cores, traineddata, manifest, icon, and visited pages
 // so offline inspector workflows work reliably even on cold page loads.
 
-const CACHE_NAME = "labellens-offline-v3";
+const CACHE_NAME = "labellens-offline-v4";
 
 const PRECACHE_ASSETS = [
   "/manifest.json",
   "/icon.png",
+  "/ocr-models/det.onnx",
+  "/ocr-models/rec.onnx",
+  "/ocr-models/dict.txt",
+  "/ort/ort.all.min.mjs",
+  "/ort/ort-wasm-simd-threaded.mjs",
+  "/ort/ort-wasm-simd-threaded.wasm",
+  "/ort/ort-wasm-simd-threaded.jsep.mjs",
+  "/ort/ort-wasm-simd-threaded.jsep.wasm",
   "/tesseract/worker.min.js",
   "/tesseract/tesseract-core-simd.wasm.js",
   "/tesseract/tesseract-core-simd.wasm",
@@ -59,8 +67,10 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith("/api/")) return;
 
-  // Cache-first for local Tesseract assets, tessdata, manifest, icon, and immutable Next static bundles
+  // Cache-first for local ONNX models, ORT WASM, Tesseract assets, tessdata, manifest, icon, and immutable Next static bundles
   if (
+    url.pathname.startsWith("/ocr-models/") ||
+    url.pathname.startsWith("/ort/") ||
     url.pathname.startsWith("/tesseract/") ||
     url.pathname.startsWith("/tessdata/") ||
     url.pathname.startsWith("/_next/static/") ||

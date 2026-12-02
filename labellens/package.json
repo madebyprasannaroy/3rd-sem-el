@@ -11,7 +11,8 @@
     "test": "vitest run",
     "e2e": "playwright test",
     "seed": "tsx scripts/seed-users.ts",
-    "setup:tesseract": "tsx scripts/setup-tesseract-local.ts"
+    "setup:tesseract": "tsx scripts/setup-tesseract-local.ts",
+    "setup:ocr-models": "tsx scripts/setup-offline-ocr-models.ts"
   },
   "dependencies": {
     "@designcodeio/threeui": "^1.2.0",
@@ -23,6 +24,7 @@
     "jsqr": "^1.4.0",
     "lucide-react": "^1.64.0",
     "next": "14.2.15",
+    "onnxruntime-web": "^1.31.1",
     "react": "18.3.1",
     "react-dom": "18.3.1",
     "sharp": "^0.33.5",

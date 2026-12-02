@@ -96,9 +96,10 @@ GURUGRAM - 122002
     expect(result.reviewFlags).toContain("fssai_license");
   });
 
-  it("rejects FINEST POTATOES and PROPRIETARY FOOD: Potato Fritters as product_name when front brand/flavor exists", () => {
+  it("rejects FINEST POTATOES, PepsiCo A A pe Ekg 04, and PROPRIETARY FOOD: Potato Fritters as product_name", () => {
     const noisyFrontAndBack = `
 --- FRONT ---
+PepsiCo A A pe Ekg 04
 ! FINEST POTATOES " |
 Lay's
 American Style Cream & Onion
@@ -114,6 +115,7 @@ Visit facebook.com/laysindia
     expect(byKey.get("brand")?.value).toBe("Lay's");
     expect(byKey.get("product_name")?.value).toContain("Lay's");
     expect(byKey.get("product_name")?.value).toContain("American Style Cream & Onion");
+    expect(byKey.get("product_name")?.value).not.toMatch(/PepsiCo A A pe Ekg/i);
     expect(byKey.get("product_name")?.value).not.toMatch(/FINEST POTATOES/i);
     expect(byKey.get("product_name")?.value).not.toMatch(/Potato Fritters/i);
     expect(byKey.get("category")?.value).toBe("Potato Fritters");

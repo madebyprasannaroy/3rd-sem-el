@@ -36,7 +36,7 @@ import {
   decodeBarcodesAndQRsFromFiles,
   type BarcodeQrDecodeSummary,
 } from "@/lib/vision/barcodeQrDecoder";
-import { runOfflineOCR } from "@/lib/offline/tesseractOffline";
+import { runOfflineOCR, prewarmOfflineOcrWorker } from "@/lib/offline/tesseractOffline";
 import { runLegalMetrologyChecks } from "@/core/rules/legalMetrologyOffline";
 import { evaluateAntiCounterfeit, DEFAULT_MASTER_TEMPLATES } from "@/core/antiCounterfeit";
 import {
@@ -185,6 +185,18 @@ export default function NewScanClient({
     }
   }, [role]);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const warmIfOffline = () => {
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        void prewarmOfflineOcrWorker();
+      }
+    };
+    warmIfOffline();
+    window.addEventListener("offline", warmIfOffline);
+    return () => window.removeEventListener("offline", warmIfOffline);
+  }, []);
+
   function handleFileSelect(key: string, file: File | undefined) {
     if (!file) return;
     setFiles((prev) => ({ ...prev, [key]: file }));
@@ -238,9 +250,14 @@ export default function NewScanClient({
     geoPayload?: { city: string };
   }) {
     const { scanId, photoData, effectiveBarcode, barcodePanel, decodedSummary, geoPayload } = params;
-    setScanStage("Offline Mode: Running local Tesseract OCR...");
+    setScanStage("Offline Mode: Initializing local AI OCR...");
 
-    const ocrResult = await runOfflineOCR(photoData);
+    const ocrResult = await runOfflineOCR(photoData, {
+      barcode: effectiveBarcode,
+      onProgress: (p) => {
+        setScanStage(`Offline Mode: ${p.message}`);
+      },
+    });
     const mergedFields = ocrResult.extraction.fields.map((f) => ({
       ...f,
       key: canonicalizeFieldKey(f.key),

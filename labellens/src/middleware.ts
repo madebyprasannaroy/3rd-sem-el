@@ -64,5 +64,5 @@ export async function middleware(req: NextRequest) {
 
 // Skip static, PWA, and local OCR assets so the middleware only runs on pages and API routes.
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|sw.js|manifest.json|tesseract/|tessdata/|icon.png).*)"],
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|sw.js|manifest.json|tesseract/|tessdata/|ocr-models/|ort/|icon.png).*)"],
 };
