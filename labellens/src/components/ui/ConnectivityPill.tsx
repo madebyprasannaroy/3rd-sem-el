@@ -57,7 +57,7 @@ export default function ConnectivityPill() {
 
   return (
     <div
-      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-all duration-200 ${config.bg} ${config.text} ${config.border}`}
+      className={`inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-all duration-200 ${config.bg} ${config.text} ${config.border}`}
       title={
         state.fellBackToOffline
           ? "Network request failed — automatically switched to local OCR and rules engine"
@@ -69,7 +69,7 @@ export default function ConnectivityPill() {
       <span
         className={`w-1.5 h-1.5 rounded-full ${config.dot} ${state.status === "online" ? "" : "animate-pulse"}`}
       />
-      {config.icon}
+      <span className="hidden sm:inline-flex">{config.icon}</span>
       <span className="truncate max-w-[180px] sm:max-w-none">{state.label}</span>
     </div>
   );

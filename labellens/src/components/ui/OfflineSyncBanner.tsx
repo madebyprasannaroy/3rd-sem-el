@@ -15,7 +15,7 @@ import {
   getInspectionPhotos,
 } from "@/lib/offline/offlineInspectionStore";
 
-export default function OfflineSyncBanner() {
+export default function OfflineSyncBanner({userId}:{userId?:string}) {
   const [unsyncedCount, setUnsyncedCount] = useState(0);
   const [syncing, setSyncing] = useState(false);
   const [lastSynced, setLastSynced] = useState<string | null>(null);
@@ -24,12 +24,12 @@ export default function OfflineSyncBanner() {
 
   const refreshCount = useCallback(async () => {
     try {
-      const unsynced = await listUnsyncedInspections();
+      const unsynced = await listUnsyncedInspections(userId);
       setUnsyncedCount(unsynced.length);
     } catch {
       // IndexedDB not available
     }
-  }, []);
+  }, [userId]);
 
   useEffect(() => {
     const unsub = subscribeTransport((state) => {
@@ -52,7 +52,7 @@ export default function OfflineSyncBanner() {
     setSyncError(null);
 
     try {
-      const unsynced = await listUnsyncedInspections();
+      const unsynced = await listUnsyncedInspections(userId);
 
       for (const record of unsynced) {
         try {
@@ -78,6 +78,7 @@ export default function OfflineSyncBanner() {
             body: JSON.stringify({
               images: photoPayloads,
               title: record.title,
+              requestId: record.requestId,
               scanType: record.scanType,
               barcode: record.manualBarcode || undefined,
               batchNumber: record.manualBatch || undefined,
@@ -98,7 +99,10 @@ export default function OfflineSyncBanner() {
           });
 
           if (res.ok) {
+            const reply=await res.json();
+            if(reply.persistence_warnings?.length){setSyncError("Some evidence is still saved only on this device. Retry synchronization.");break;}
             await updateOfflineInspection(record.id, {
+              serverId: reply.scan_id,
               synced: true,
               status: "needs_review",
             });

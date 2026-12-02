@@ -1,0 +1,21 @@
+"use client";
+import { useEffect,useState } from "react";
+import type { ManufacturerEvent } from "@/core/manufacturer";
+import { supabaseBrowser } from "@/lib/supabaseBrowser";
+export default function ManufacturerAlertBanner({events,inspector=false}:{events:ManufacturerEvent[];inspector?:boolean}){
+  const [showAll,setShowAll]=useState(false);
+  const alerts=events.filter(event=>!["MATCH","REVIEW_REQUIRED"].includes(event.alert_type));
+  const visible=(showAll?events:alerts).slice(0,30);
+  return <section className="customer-card manufacturer-alerts" id="field-alerts"><div className="section-kicker">{inspector?"INSPECTOR WATCH / MATCHED FIELD SIGNALS":"LIVE FIELD SCANS / MANUFACTURER WATCH"}</div><div className="row"><h2>{alerts.length?"Investigate the exceptions.":"Your field signal desk."}</h2><span className={`status-tag ${alerts.length?"status-violation":"status-warning"}`}>{alerts.length} ALERT{alerts.length===1?"":"S"} IN RECENT FEED</span></div><p className="muted">Customer-reported or OCR-derived evidence, matched to published product specifications. A state/specification mismatch is an alert to investigate, not proof of counterfeiting. No customer identities or private images are shared here.</p><div className="row"><span className="font-mono text-xs text-muted">UP TO 200 RECENT MATCHED RECORDS · LATEST 30 SHOWN</span><button className="secondary" onClick={()=>setShowAll(value=>!value)} aria-pressed={showAll}>{showAll?"Show alerts only":"Include matched scans"}</button></div>{!visible.length?<div className="empty-signal"><span aria-hidden="true">◎</span><p>{events.length?"No exceptions in the loaded feed. Include matched scans to review field activity.":"No matched field records yet. A customer scan or complaint will appear after its product and batch can be identified."}</p></div>:<ul className="manufacturer-event-list">{visible.map(event=><li key={event.id} className={`field-event event-${event.alert_type}`}><div className="row"><span className={`status-tag ${event.alert_type==="MATCH"?"status-compliant":event.alert_type==="REVIEW_REQUIRED"?"status-warning":"status-violation"}`}>{event.alert_type.replaceAll("_"," ")}</span><time className="font-mono muted" dateTime={event.updated_at}>{new Date(event.updated_at).toLocaleString("en-IN")}</time></div><h3>{event.product_name}</h3><div className="field-event-meta font-mono"><span>{event.batch_number||"BATCH NOT READABLE"}</span><span>{event.scan_state||"STATE NOT RECORDED"}</span><span>{event.event_kind.replaceAll("_"," ")}</span></div><ul>{event.details.map(detail=><li key={detail}>{detail}</li>)}</ul><span className="font-mono text-xs text-muted">REPORT / {event.source_record_id.slice(0,8)}</span></li>)}</ul>}</section>;
+}
+export function InspectorManufacturerAlerts(){
+  const [events,setEvents]=useState<ManufacturerEvent[]>([]),[error,setError]=useState("");
+  useEffect(()=>{
+    let active=true,running=false,pending=false;const client=supabaseBrowser();
+    const refresh=async()=>{if(running){pending=true;return;}running=true;do{pending=false;try{const {data,error}=await client.from("manufacturer_field_events").select("*").order("updated_at",{ascending:false}).limit(200);if(error)throw error;if(active){setEvents((data??[]) as ManufacturerEvent[]);setError("");}}catch{if(active)setError("Field alert feed unavailable. Check connectivity and migration 0005; retrying automatically.");}}while(pending&&active);running=false;};
+    const channel=client.channel(`inspector-field-${Math.random().toString(36).slice(2)}`).on("postgres_changes",{event:"*",schema:"public",table:"manufacturer_field_events"},()=>{void refresh();}).subscribe(status=>{if(status==="SUBSCRIBED")void refresh();else if(active&&(status==="CHANNEL_ERROR"||status==="TIMED_OUT"))setError("Live field connection interrupted. Recovery snapshots continue.");});
+    const wake=()=>{void refresh();};window.addEventListener("online",wake);window.addEventListener("focus",wake);const timer=window.setInterval(wake,15000);void refresh();
+    return()=>{active=false;void client.removeChannel(channel).catch(()=>{});window.clearInterval(timer);window.removeEventListener("online",wake);window.removeEventListener("focus",wake);};
+  },[]);
+  return <>{error&&<p className="error" role="status">{error}</p>}<ManufacturerAlertBanner events={events} inspector/></>;
+}

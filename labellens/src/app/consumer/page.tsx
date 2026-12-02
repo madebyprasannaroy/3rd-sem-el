@@ -3,7 +3,7 @@ import { getSession } from "@/lib/auth";
 import { canAccessPortal, getPortalPathForRole } from "@/core/roleView";
 import { loadRolePortalScans } from "@/lib/portalData";
 import PortalShell from "@/components/layout/PortalShell";
-import CustomerDashboard from "@/components/dashboard/CustomerDashboard";
+import CustomerDashboard from "@/components/customer/ConsumerPortal";
 
 export const dynamic = "force-dynamic";
 
@@ -20,7 +20,7 @@ export default async function ConsumerPortalPage() {
   const scans = await loadRolePortalScans(session);
 
   return (
-    <PortalShell role="customer" userEmail={session.email} isDemo={session.isDemo}>
+    <PortalShell userId={session.userId} role="customer" userEmail={session.email} isDemo={session.isDemo}>
       <CustomerDashboard initialScans={scans} userId={session.userId} />
     </PortalShell>
   );

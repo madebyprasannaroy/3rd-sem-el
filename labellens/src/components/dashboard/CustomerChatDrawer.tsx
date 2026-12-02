@@ -1,5 +1,8 @@
 "use client";
+import { scanCacheKey } from "@/lib/localScanCache";
 
+import { readEvidence } from "@/core/customer/evidence";
+import { answerLabelQuestion } from "@/core/customer/labelTools";
 import { useState, useEffect } from "react";
 import { Send, X, ShieldAlert, Bot, Bookmark } from "lucide-react";
 
@@ -78,7 +81,7 @@ export default function CustomerChatDrawer({
       let fallbackFields = fields;
       if (fallbackFields.length === 0 && typeof window !== "undefined") {
         try {
-          const raw = localStorage.getItem(`labellens_scan_${scanId}`);
+          const raw = localStorage.getItem(scanCacheKey(scanId));
           if (raw) {
             const parsed = JSON.parse(raw);
             if (Array.isArray(parsed?.extraction?.fields)) {
@@ -109,14 +112,9 @@ export default function CustomerChatDrawer({
       };
       setMessages((prev) => [...prev, botMsg]);
     } catch {
-      setMessages((prev) => [
-        ...prev,
-        {
-          sender: "bot",
-          text: "I was unable to retrieve a grounded answer for this query. Please check your network connection.",
-          timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        },
-      ]);
+      const evidence=readEvidence(fields.map((f,index)=>({...f,id:`local-${index}`,unit:f.unit??null,confidence:null,status:"uncertain"})),productName).evidence;
+      const answer=answerLabelQuestion(textToSend,evidence);
+      setMessages(prev=>[...prev,{sender:"bot",text:answer.answer,citations:answer.citations.map(c=>({fieldKey:c.key,panel:"Captured label",snippet:c.value})),timestamp:new Date().toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})}]);
     } finally {
       setLoading(false);
     }

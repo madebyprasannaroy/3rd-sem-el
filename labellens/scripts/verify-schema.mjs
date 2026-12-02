@@ -1,0 +1,94 @@
+import { PGlite } from '@electric-sql/pglite';
+import { readFile, readdir } from 'node:fs/promises';
+import assert from 'node:assert/strict';
+
+const db = new PGlite();
+try {
+  await db.exec(`
+    create role anon; create role authenticated; create role service_role bypassrls;
+    create schema auth; create schema storage;
+    create table auth.users(id uuid primary key);
+    create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;
+    create table storage.buckets(id text primary key,name text,public boolean);
+    create table storage.objects(id uuid primary key default gen_random_uuid(),bucket_id text,name text);
+    alter table storage.objects enable row level security;
+    create function storage.foldername(name text) returns text[] language sql immutable as $$select (string_to_array(name,'/'))[1:array_length(string_to_array(name,'/'),1)-1]$$;
+    grant usage on schema public,auth,storage to anon,authenticated,service_role;
+    create publication supabase_realtime;
+  `);
+  const directory = new URL('../supabase/migrations/', import.meta.url);
+  const files = (await readdir(directory)).filter(f => f.endsWith('.sql')).sort();
+  for (const file of files) {
+    try { await db.exec(await readFile(new URL(file, directory), 'utf8')); }
+    catch (error) { console.error(`Migration failed: ${file}`); throw error; }
+  }
+  for (const file of files.filter(f => Number(f.slice(0, 4)) >= 4)) await db.exec(await readFile(new URL(file, directory), 'utf8'));
+  console.log('PASS: existing migrations preserved; additive migrations apply and repeat');
+  const customer='11111111-1111-4111-8111-111111111111', other='22222222-2222-4222-8222-222222222222';
+  const manufacturer='33333333-3333-4333-8333-333333333333', inspector='44444444-4444-4444-8444-444444444444';
+  await db.query('insert into auth.users(id) values($1),($2),($3),($4)',[customer,other,manufacturer,inspector]);
+  await db.query("insert into profiles(id,role) values($1,'customer'),($2,'customer'),($3,'manufacturer'),($4,'inspector') on conflict(id) do update set role=excluded.role",[customer,other,manufacturer,inspector]);
+  const scalar = async (sql,args=[]) => (await db.query(sql,args)).rows[0].value;
+  const request='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const scan=await scalar("select ll_create_scan($1,'Evidence','product',$2,'Karnataka','Bengaluru',null) as value",[customer,request]);
+  assert.equal(await scalar("select ll_create_scan($1,'Retry','product',$2,'Karnataka','Bengaluru',null) as value",[customer,request]),scan);
+  const asset=await scalar("insert into image_assets(scan_id,owner_id,panel,storage_key) values($1,$2,'front',$3) returning id as value",[scan,customer,`${customer}/${scan}/front.jpg`]);
+  await db.query('select ll_commit_extraction($1,$2,$3,$4)',[customer,scan,[{key:'product_name',value:'Millet Snack',status:'ok',confidence:.8,source_asset_id:asset},{key:'brand',value:'Test Brand',status:'ok',confidence:.8},{key:'batch_number',value:'KA-101',status:'ok',confidence:.8},{key:'fssai_license',value:'10012345678901',status:'ok',confidence:.8},{key:'mrp',value:'40',status:'ok',confidence:.8}],{provider:'online_gemini'}]);
+  assert.equal(await scalar('select ll_save_review($1,$2,$3,$4,$5,true,0) as value',[customer,scan,{product_name:'Reviewed Millet Snack',brand:'Test Brand',nutrition_basis:'100g'},'100g','']),1);
+  await assert.rejects(db.query('select ll_save_review($1,$2,$3,$4,$5,true,0)',[customer,scan,{brand:'Concurrent change'},'100g','']),/another device/);
+  await assert.rejects(db.query('select ll_save_review($1,$2,$3,$4,$5,true,null)',[other,scan,{brand:'Other account'},'100g','']),/owned scan/);
+  await db.query('select ll_commit_extraction($1,$2,$3,$4)',[customer,scan,[{key:'product_name',value:'OCR overwrite',status:'ok',confidence:.8}],{}]);
+  assert.equal(await scalar("select value from extracted_fields where scan_id=$1 and key='product_name'",[scan]),'Reviewed Millet Snack');
+  assert.equal(await scalar('select count(*)::int as value from field_edits where scan_id=$1',[scan]),1);
+  await db.query("update extracted_fields set reviewed_value=false where scan_id=$1 and key='product_name'",[scan]);
+  await db.exec(await readFile(new URL('0004_scan_review_and_sync.sql',directory),'utf8'));
+  assert.equal(await scalar("select reviewed_value as value from extracted_fields where scan_id=$1 and key='product_name'",[scan]),true);
+  assert.equal(await scalar("select ll_create_scan($1,'Retry existing','product',null,null,null,$2) as value",[customer,scan]),scan);
+  console.log('PASS: retry identity, historical correction backfill, review conflicts and ownership');
+  const complaintData={productName:'Reviewed Millet Snack',brand:'Test Brand',batch:'KA-101',state:'Maharashtra',city:'Pune',category:'Suspected Counterfeit / Fake',description:'The purchased package has a different declared destination.',scanId:scan};
+  const complaintRequest='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const complaint=await scalar('select ll_submit_complaint($1,$2,$3) as value',[customer,complaintData,complaintRequest]);
+  assert.equal(await scalar('select ll_submit_complaint($1,$2,$3) as value',[customer,complaintData,complaintRequest]),complaint);
+  await assert.rejects(db.query('select ll_submit_complaint($1,$2,$3)',[other,complaintData,'cccccccc-cccc-4ccc-8ccc-cccccccccccc']),/belong to this account/);
+  assert.equal(await scalar('select count(*)::int as value from inspector_cases where id=$1',[complaint]),1);
+  const draft=await scalar("select ll_create_scan($1,'Master','draft_label',$2,null,null,null) as value",[manufacturer,'dddddddd-dddd-4ddd-8ddd-dddddddddddd']);
+  const masterAsset=await scalar("insert into image_assets(scan_id,owner_id,panel,storage_key) values($1,$2,'front',$3) returning id as value",[draft,manufacturer,`${manufacturer}/${draft}/master.jpg`]);
+  const specifications={product_name:'Reviewed Millet Snack',brand:'Test Brand',sku:'MILLET-100',fssai:'10012345678901',net_quantity:'100 g',mrp:'40',batch_prefix:'KA-',batch_format:'KA-{NNN}',authorized_states:['Karnataka'],master_asset_id:masterAsset,manufacturer_confirmed:true};
+  const master=await scalar('select ll_save_master($1,$2,null,$3) as value',[manufacturer,draft,specifications]);
+  const dispatch={batch_numbers:['KA-101','KA-102'],authorized_states:['Karnataka'],manufacture_date:'2026-01-01',expiry_date:'2099-01-01',dispatch_date:'2026-02-01',dispatch_status:'DISTRIBUTED'};
+  assert.equal(await scalar('select ll_save_dispatch($1,$2,$3) as value',[manufacturer,master,dispatch]),2);
+  await db.query('select ll_save_dispatch($1,$2,$3)',[manufacturer,master,dispatch]);
+  assert.equal(await scalar('select count(*)::int as value from manufacturer_batches where product_id=$1',[master]),2);
+  assert.equal(await scalar('select alert_type as value from manufacturer_field_events where complaint_id=$1 and product_id=$2',[complaint,master]),'STATE_DIVERSION');
+  await assert.rejects(db.query('select ll_save_dispatch($1,$2,$3)',[other,master,dispatch]),/required role/);
+  await assert.rejects(db.query('select ll_save_dispatch($1,$2,$3)',[manufacturer,master,{...dispatch,batch_numbers:['KA-1X1']}]),/format/);
+  console.log('PASS: canonical template publication, dispatch ranges and matched state signals');
+  const batch=await scalar("select id as value from manufacturer_batches where product_id=$1 and batch_number='KA-101'",[master]);
+  const actionRequest='eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+  const decision=await scalar("select ll_case_action($1,$2,'RECALL_BATCH',$3,0,$4,$5,true) as value",[inspector,complaint,'Reviewed the source image and confirmed the exact registered batch.',actionRequest,batch]);
+  assert.equal(decision.version,1);
+  assert.equal(await scalar('select dispatch_status as value from manufacturer_batches where id=$1',[batch]),'RECALLED');
+  assert.equal((await scalar("select ll_case_action($1,$2,'RECALL_BATCH',$3,0,$4,$5,true) as value",[inspector,complaint,'Reviewed the source image and confirmed the exact registered batch.',actionRequest,batch])).replayed,true);
+  await assert.rejects(db.query("select ll_case_action($1,$2,'RESOLVE',$3,0,$4,null,false)",[inspector,complaint,'A stale investigation update must not overwrite the latest decision.','ffffffff-ffff-4fff-8fff-ffffffffffff']),/another terminal/);
+  await assert.rejects(db.query('select ll_save_dispatch($1,$2,$3)',[manufacturer,master,dispatch]),/silently released/);
+  const organized=await scalar('select ll_manage_scan($1,$2,$3,null) as value',[customer,scan,{title:'Organized evidence',archived:true}]);
+  assert.equal(organized.archived,true);
+  await scalar('select ll_manage_scan($1,$2,$3,null) as value',[customer,scan,{archived:false}]);
+  assert.equal(await scalar('select deleted_at is null as value from scans where id=$1',[scan]),true);
+  const rule=await scalar("select version as value from compliance_rulesets where id='LM-RULE-01'");
+  const amendment=await scalar("select ll_amend_rule($1,'LM-RULE-01',$2,$3) as value",[inspector,{description:'Additional evidence review guidance for this declaration.'},rule]);
+  await assert.rejects(db.query("select ll_amend_rule($1,'LM-RULE-01',$2,$3)",[inspector,{description:'A stale amendment must not replace the latest version.'},rule]),/another terminal/);
+  assert.notEqual(amendment.version,rule);
+  assert.equal(await scalar("select count(*)::int as value from audit_events where action='rule.amended'"),1);
+  assert.equal(await scalar("select count(*)::int as value from inspector_case_actions where complaint_id=$1",[complaint]),1);
+  console.log('PASS: atomic recall, retry replay, case conflicts and atomic governance auditing');
+  await db.exec(`set request.jwt.claim.sub='${other}'; set role authenticated;`);
+  assert.equal((await db.query('select * from customer_complaints')).rows.length,0);
+  assert.equal((await db.query('select * from manufacturer_field_events')).rows.length,0);
+  await assert.rejects(db.query('select ll_submit_complaint($1,$2,$3)',[other,complaintData,complaintRequest]),/permission denied/);
+  await db.exec(`reset role;set request.jwt.claim.sub='${manufacturer}';set role authenticated;`);
+  assert.equal((await db.query('select * from customer_complaints')).rows.length,0);
+  assert.ok((await db.query('select * from manufacturer_field_events')).rows.length>0);
+  await db.exec('reset role');
+  console.log('PASS: customer isolation, manufacturer privacy and server-only mutations');
+} finally { await db.close(); }

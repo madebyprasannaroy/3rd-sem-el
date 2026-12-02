@@ -15,7 +15,7 @@ export async function loadRolePortalScans(session: Session): Promise<ScanRow[]> 
     const sb = session.isDemo ? supabaseAdmin() : supabaseUser();
     let query = sb
       .from("scans")
-      .select("id,title,status,scan_type,owner_id,created_at")
+      .select("*")
       .order("created_at", { ascending: false });
 
     if (session.role !== "inspector") {
@@ -28,7 +28,7 @@ export async function loadRolePortalScans(session: Session): Promise<ScanRow[]> 
     }
 
     if (data && data.length > 0) {
-      scans = data as ScanRow[];
+      scans = data.filter(row=>row.deleted_at==null).map(({id,title,status,scan_type,owner_id,created_at})=>({id,title,status,scan_type,owner_id,created_at})) as ScanRow[];
     }
   } catch (err) {
     console.warn("loadRolePortalScans query fallback:", err);

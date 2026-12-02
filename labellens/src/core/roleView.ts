@@ -143,6 +143,7 @@ const CONSUMER_FIELD_KEYS = new Set([
   "veg_non_veg",
   "net_quantity",
   "serving_size",
+  "nutrition_basis",
   "ingredients",
   "allergens",
   "palm_oil_present",

@@ -12,6 +12,7 @@ export interface ScanRow {
   scan_type: string;
   owner_id: string;
   created_at: string;
+  deleted_at?: string|null;
 }
 
 export default function LiveScanList({ initial, showOwner }: { initial: ScanRow[]; showOwner: boolean }) {
@@ -32,6 +33,7 @@ export default function LiveScanList({ initial, showOwner }: { initial: ScanRow[
 
         const row = payload.new as ScanRow;
         if (!row?.id) return;
+        if(row.deleted_at){setScans(cur=>cur.filter(s=>s.id!==row.id));return;}
 
         setScans((cur) =>
           [row, ...cur.filter((s) => s.id !== row.id)].sort((a, b) =>

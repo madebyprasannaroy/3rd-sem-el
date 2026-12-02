@@ -1,0 +1,9 @@
+"use client";
+import { useState } from "react";
+import { STATES } from "@/core/customer/types";
+const ZONES:Record<string,string[]>={North:["Delhi","Haryana","Punjab","Himachal Pradesh","Uttarakhand","Uttar Pradesh","Rajasthan","Jammu and Kashmir","Ladakh","Chandigarh"],South:["Karnataka","Kerala","Tamil Nadu","Telangana","Andhra Pradesh","Puducherry","Lakshadweep"],East:["Bihar","Jharkhand","Odisha","West Bengal","Andaman and Nicobar Islands"],West:["Maharashtra","Gujarat","Goa","Dadra and Nagar Haveli and Daman and Diu"],Central:["Madhya Pradesh","Chhattisgarh"],Northeast:["Assam","Arunachal Pradesh","Manipur","Meghalaya","Mizoram","Nagaland","Sikkim","Tripura"]};
+export default function StateSelector({value,onChange,label}:{value:string[];onChange:(states:string[])=>void;label:string}){
+  const [query,setQuery]=useState("");
+  const toggle=(states:string[])=>onChange(states.every(s=>value.includes(s))?value.filter(s=>!states.includes(s)):[...new Set([...value,...states])]);
+  return <fieldset className="state-selector"><legend>{label} / {value.length} selected</legend><div className="row">{Object.entries(ZONES).map(([zone,states])=><button type="button" className="secondary" key={zone} aria-pressed={states.every(s=>value.includes(s))} onClick={()=>toggle(states)}>{zone}</button>)}<button type="button" className="secondary" onClick={()=>onChange(value.length===STATES.length?[]:[...STATES])}>{value.length===STATES.length?"Clear all":"All India"}</button></div><label>Find state / union territory<input value={query} onChange={e=>setQuery(e.target.value)}/></label><div className="state-options">{STATES.filter(s=>s.toLowerCase().includes(query.toLowerCase())).map(s=><label className="checkbox-label" key={s}><input type="checkbox" checked={value.includes(s)} onChange={()=>toggle([s])}/>{s}</label>)}</div></fieldset>;
+}

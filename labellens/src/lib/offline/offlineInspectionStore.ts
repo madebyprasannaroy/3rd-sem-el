@@ -11,6 +11,9 @@
 import type { LegalMetrologyReport } from "@/core/rules/legalMetrologyOffline";
 
 export interface OfflineInspectionRecord {
+  ownerId?: string;
+  serverId?: string;
+  requestId?: string;
   /** Locally generated scan ID */
   id: string;
   /** Product title / name */
@@ -33,6 +36,7 @@ export interface OfflineInspectionRecord {
     confidence: number;
     status: string;
     panel_source: string;
+    bounding_box?: [number,number,number,number];
     /** Inspector-corrected value (if any) */
     correctedValue?: string;
     /** Whether this field has been manually reviewed */
@@ -63,12 +67,12 @@ export interface OfflineInspectionRecord {
 // ─── Database Setup ───────────────────────────────────────────────────────────
 
 const DB_NAME = "labellens_offline_inspections";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const INSPECTION_STORE = "inspections";
 const PHOTO_STORE = "inspection_photos";
 const SYNC_QUEUE_STORE = "sync_queue";
 
-function openDB(): Promise<IDBDatabase> {
+export function openOfflineDatabase(): Promise<IDBDatabase> {
   if (typeof window === "undefined" || !window.indexedDB) {
     return Promise.reject(new Error("IndexedDB not available"));
   }
@@ -78,6 +82,8 @@ function openDB(): Promise<IDBDatabase> {
 
     request.onupgradeneeded = (event) => {
       const db = request.result;
+
+      if (!db.objectStoreNames.contains("captures")) db.createObjectStore("captures", { keyPath: "key" });
 
       // Inspections store
       if (!db.objectStoreNames.contains(INSPECTION_STORE)) {
@@ -108,7 +114,7 @@ function openDB(): Promise<IDBDatabase> {
 
 /** Save an offline inspection record */
 export async function saveOfflineInspection(record: OfflineInspectionRecord): Promise<void> {
-  const db = await openDB();
+  const db = await openOfflineDatabase();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(INSPECTION_STORE, "readwrite");
     tx.objectStore(INSPECTION_STORE).put(record);
@@ -119,7 +125,7 @@ export async function saveOfflineInspection(record: OfflineInspectionRecord): Pr
 
 /** Get a single offline inspection by ID */
 export async function getOfflineInspection(id: string): Promise<OfflineInspectionRecord | null> {
-  const db = await openDB();
+  const db = await openOfflineDatabase();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(INSPECTION_STORE, "readonly");
     const req = tx.objectStore(INSPECTION_STORE).get(id);
@@ -130,7 +136,7 @@ export async function getOfflineInspection(id: string): Promise<OfflineInspectio
 
 /** List all offline inspections, newest first */
 export async function listOfflineInspections(): Promise<OfflineInspectionRecord[]> {
-  const db = await openDB();
+  const db = await openOfflineDatabase();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(INSPECTION_STORE, "readonly");
     const req = tx.objectStore(INSPECTION_STORE).index("by_createdAt").openCursor(null, "prev");
@@ -150,9 +156,9 @@ export async function listOfflineInspections(): Promise<OfflineInspectionRecord[
 }
 
 /** List only unsynced inspections (pending upload) without illegal boolean IDBKeyRange */
-export async function listUnsyncedInspections(): Promise<OfflineInspectionRecord[]> {
+export async function listUnsyncedInspections(ownerId?: string): Promise<OfflineInspectionRecord[]> {
   const all = await listOfflineInspections();
-  return all.filter((rec) => !rec.synced);
+  return all.filter((rec) => !rec.synced && Boolean(ownerId) && rec.ownerId === ownerId);
 }
 
 /** Update specific fields of an inspection */
@@ -174,7 +180,7 @@ export async function updateOfflineInspection(
 
 /** Delete an offline inspection */
 export async function deleteOfflineInspection(id: string): Promise<void> {
-  const db = await openDB();
+  const db = await openOfflineDatabase();
   return new Promise((resolve, reject) => {
     const tx = db.transaction([INSPECTION_STORE, PHOTO_STORE], "readwrite");
     tx.objectStore(INSPECTION_STORE).delete(id);
@@ -192,7 +198,7 @@ export async function saveInspectionPhotos(
   inspectionId: string,
   photos: { panel: string; dataUrl: string }[]
 ): Promise<void> {
-  const db = await openDB();
+  const db = await openOfflineDatabase();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(PHOTO_STORE, "readwrite");
     tx.objectStore(PHOTO_STORE).put({ id: inspectionId, photos, savedAt: Date.now() });
@@ -205,7 +211,7 @@ export async function saveInspectionPhotos(
 export async function getInspectionPhotos(
   inspectionId: string
 ): Promise<{ panel: string; dataUrl: string }[] | null> {
-  const db = await openDB();
+  const db = await openOfflineDatabase();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(PHOTO_STORE, "readonly");
     const req = tx.objectStore(PHOTO_STORE).get(inspectionId);
@@ -218,7 +224,7 @@ export async function getInspectionPhotos(
 
 /** Mark an inspection as needing sync */
 export async function enqueueForSync(inspectionId: string): Promise<void> {
-  const db = await openDB();
+  const db = await openOfflineDatabase();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(SYNC_QUEUE_STORE, "readwrite");
     tx.objectStore(SYNC_QUEUE_STORE).put({
@@ -233,7 +239,7 @@ export async function enqueueForSync(inspectionId: string): Promise<void> {
 
 /** Get all items pending sync */
 export async function getSyncQueue(): Promise<string[]> {
-  const db = await openDB();
+  const db = await openOfflineDatabase();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(SYNC_QUEUE_STORE, "readonly");
     const req = tx.objectStore(SYNC_QUEUE_STORE).getAll();
@@ -244,7 +250,7 @@ export async function getSyncQueue(): Promise<string[]> {
 
 /** Remove an item from the sync queue after successful upload */
 export async function dequeueFromSync(inspectionId: string): Promise<void> {
-  const db = await openDB();
+  const db = await openOfflineDatabase();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(SYNC_QUEUE_STORE, "readwrite");
     tx.objectStore(SYNC_QUEUE_STORE).delete(inspectionId);

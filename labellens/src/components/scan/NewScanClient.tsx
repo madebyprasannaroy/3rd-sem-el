@@ -1,7 +1,11 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
+import AccountScope from "@/components/ui/AccountScope";
 import Link from "next/link";
+import { STATES } from "@/core/customer/types";
+import { requestId } from "@/components/customer/api";
+import { saveCapture, listCaptures, deleteCapture, type CaptureDraft } from "@/lib/offlineCapture";
 import {
   Camera,
   Upload,
@@ -143,12 +147,14 @@ async function compressImageForUpload(
 }
 
 interface NewScanClientProps {
+  userId: string;
   role: Role;
   userEmail?: string;
   isDemo?: boolean;
 }
 
 export default function NewScanClient({
+  userId,
   role,
   userEmail,
   isDemo = false,
@@ -161,6 +167,13 @@ export default function NewScanClient({
   const [scanType, setScanType] = useState<"product" | "draft_label">(
     role === "manufacturer" ? "draft_label" : "product"
   );
+  const [scanState, setScanState] = useState("");
+  const operation = useRef<string>("");
+  const operationFingerprint=useRef("");
+  function ensureOperation(){const next=JSON.stringify([title,scanType,scanCity,scanState,mode,manualBarcode,manualBatch,Object.entries(files).map(([panel,file])=>[panel,file?.name,file?.size,file?.lastModified])]);if(!operation.current||(operationFingerprint.current&&operationFingerprint.current!==next))operation.current=requestId();operationFingerprint.current=next;return operation.current;}
+  const [savedDrafts,setSavedDrafts] = useState<CaptureDraft[]>([]);
+  const [draftMessage,setDraftMessage] = useState("");
+  useEffect(() => { void listCaptures(userId).then(setSavedDrafts).catch(() => {}); }, [userId]);
   const [scanCity, setScanCity] = useState("Bengaluru");
   const [manualBarcode, setManualBarcode] = useState("");
   const [manualBatch, setManualBatch] = useState("");
@@ -199,6 +212,8 @@ export default function NewScanClient({
 
   function handleFileSelect(key: string, file: File | undefined) {
     if (!file) return;
+    if (!["image/jpeg","image/png","image/webp"].includes(file.type) || !file.size || file.size > 8*1024*1024) { setError("Choose a JPEG, PNG or WebP image up to 8 MB."); return; }
+    operation.current="";
     setFiles((prev) => ({ ...prev, [key]: file }));
     setError(null);
     setAllowManualOffline(false);
@@ -224,6 +239,7 @@ export default function NewScanClient({
   }
 
   function handleRemoveFile(key: string) {
+    operation.current="";
     setFiles((prev) => {
       const copy = { ...prev };
       delete copy[key];
@@ -247,7 +263,7 @@ export default function NewScanClient({
     effectiveBarcode?: string;
     barcodePanel?: string | null;
     decodedSummary: BarcodeQrDecodeSummary;
-    geoPayload?: { city: string };
+    geoPayload?: { city?: string; state?: string };
   }) {
     const { scanId, photoData, effectiveBarcode, barcodePanel, decodedSummary, geoPayload } = params;
     setScanStage("Offline Mode: Initializing local AI OCR...");
@@ -361,6 +377,8 @@ export default function NewScanClient({
 
     await saveOfflineInspection({
       id: scanId,
+      ownerId: userId,
+      requestId: operation.current,
       title: resolvedOfflineTitle,
       scanType: scanType as "product" | "draft_label",
       status: "needs_review",
@@ -374,6 +392,7 @@ export default function NewScanClient({
         confidence: f.confidence,
         status: f.status,
         panel_source: f.panel_source,
+        bounding_box: f.bounding_box,
       })),
       rawOcrText: ocrResult.rawText,
       legalMetrologyReport: legalReport,
@@ -408,6 +427,7 @@ export default function NewScanClient({
 
     const scanData = {
       id: finalScanId,
+      ownerId: userId,
       title: resolvedTitle,
       scanType,
       status: "needs_review",
@@ -427,6 +447,10 @@ export default function NewScanClient({
     };
 
     await safeSaveScan(finalScanId, scanData, photoData);
+    if (extractionData.persistence_warnings?.length) {
+      await saveOfflineInspection({id:finalScanId,ownerId:userId,requestId:operation.current,title:resolvedTitle,scanType,status:"needs_review",createdAt:scanData.createdAt,updatedAt:new Date().toISOString(),extractionSource:"online_gemini",fields:(extractionData.fields??[]).map((f:any)=>({...f,panel_source:f.panel_source??"front"})),synced:false,geoLocation:{city:scanCity,state:scanState}});
+      await saveInspectionPhotos(finalScanId,photoData);await enqueueForSync(finalScanId);
+    } else if (operation.current) await deleteCapture(operation.current).catch(() => {});
 
     await new Promise((r) => setTimeout(r, 250));
     window.location.href = `/scan/${finalScanId}`;
@@ -450,8 +474,10 @@ export default function NewScanClient({
         throw new Error("Please attach at least 1 packaging photo to start scanning.");
       }
 
-      const scanId = `scan-${Date.now()}`;
-      const geoPayload = scanCity.trim() ? { city: scanCity.trim() } : undefined;
+      ensureOperation();
+      const scanId = `scan-${operation.current}`;
+      const geoPayload = { ...(scanCity.trim() ? {city:scanCity.trim()} : {}), ...(scanState ? {state:scanState} : {}) };
+      await saveCapture({key:operation.current,userId,state:scanState,title,files:files as CaptureDraft["files"],uploaded:[],updatedAt:new Date().toISOString()}).catch(() => {});
 
       // Phase 3: Optical Barcode & QR decoding on original full-resolution photos BEFORE compression
       const decodedSummary = await decodeBarcodesAndQRsFromFiles(filledEntries).catch(() => ({
@@ -503,6 +529,7 @@ export default function NewScanClient({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             images: imagePayloads,
+            requestId: operation.current,
             title: title.trim() || undefined,
             scanType,
             barcode: effectiveBarcode,
@@ -561,11 +588,19 @@ export default function NewScanClient({
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
+      <AccountScope userId={userId} />
       <DemoRoleSwitcher currentRole={role} isDemo={isDemo} />
       <Navbar role={role} userEmail={userEmail} />
 
       <main className="max-w-4xl mx-auto px-4 sm:px-6 py-8 w-full flex-1 space-y-5">
-        {viewConfig.showOfflineMetrologyPanel && <OfflineSyncBanner />}
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
+          <label className="block text-sm font-semibold">Purchase / scan state<select className="mt-2 w-full rounded-xl border border-slate-300 p-2" value={scanState} disabled={busy} onChange={e=>{setScanState(e.target.value);operation.current="";}}><option value="">Select state for batch destination checks</option>{STATES.map(state=><option key={state}>{state}</option>)}</select></label>
+          <button type="button" disabled={busy||!Object.keys(files).length} className="rounded-xl border px-4 py-2 text-sm font-semibold disabled:opacity-50" onClick={async()=>{try{ensureOperation();await saveCapture({key:operation.current,userId,state:scanState,title,files:files as CaptureDraft["files"],uploaded:[],updatedAt:new Date().toISOString()});setSavedDrafts(await listCaptures(userId));setDraftMessage("Photos saved on this device. Resume here at any time.");}catch{setError("Device storage is unavailable. Keep this page open and retry.");}}}>Save photo draft</button>
+          {draftMessage&&<p role="status" className="text-sm text-emerald-700">{draftMessage}</p>}
+          {!!savedDrafts.length&&<details><summary className="cursor-pointer text-sm font-semibold">Saved photo drafts ({savedDrafts.length})</summary><ul>{savedDrafts.map(d=><li key={d.key} className="flex flex-wrap items-center gap-3 border-t py-3 text-sm"><span className="flex-1">{d.title||"Untitled capture"} / {d.state||"State not set"}</span><button disabled={busy} className="rounded-lg border px-3 py-1" onClick={()=>{setFiles(d.files);setTitle(d.title);setScanState(d.state);operation.current=d.key;setMode(d.files.full_pack?"quick":"multi");Object.entries(d.files).forEach(([panel,file])=>{if(file){const reader=new FileReader();reader.onload=()=>setPreviews(prev=>({...prev,[panel]:String(reader.result)}));reader.readAsDataURL(file);}});setDraftMessage("Draft restored. Start extraction to continue.");}}>Resume</button><button disabled={busy} className="rounded-lg border px-3 py-1" onClick={async()=>{await deleteCapture(d.key);setSavedDrafts(await listCaptures(userId));}}>Delete local draft</button></li>)}</ul></details>}
+        </section>
+
+        <OfflineSyncBanner userId={userId} />
 
         <div>
           <Link

@@ -1,4 +1,5 @@
 "use client";
+import { scanCacheKey } from "@/lib/localScanCache";
 
 import { useState, useEffect } from "react";
 import { Globe2, ShieldAlert, ExternalLink, X, Loader2, AlertCircle } from "lucide-react";
@@ -60,6 +61,8 @@ export default function InternationalComparison({
   isOpen,
   onClose,
 }: InternationalComparisonProps) {
+  const [counterpartBarcode,setCounterpartBarcode]=useState("");
+  const [counterpartInput,setCounterpartInput]=useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<CompareResponse | null>(null);
@@ -76,7 +79,7 @@ export default function InternationalComparison({
       let resolvedTitle = productTitle;
       if (fallbackFields.length === 0 && typeof window !== "undefined") {
         try {
-          const raw = localStorage.getItem(`labellens_scan_${scanId}`);
+          const raw = localStorage.getItem(scanCacheKey(scanId));
           if (raw) {
             const parsed = JSON.parse(raw);
             if (Array.isArray(parsed?.extraction?.fields)) {
@@ -94,6 +97,7 @@ export default function InternationalComparison({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            counterpartBarcode,
             title: resolvedTitle,
             fields: fallbackFields,
           }),
@@ -114,7 +118,7 @@ export default function InternationalComparison({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, scanId, fields, productTitle]);
+  }, [isOpen, scanId, fields, productTitle, counterpartBarcode]);
 
   if (!isOpen) return null;
 
@@ -148,6 +152,7 @@ export default function InternationalComparison({
           </button>
         </div>
 
+        <form className="flex flex-wrap items-end gap-3 border-b border-slate-200 p-4" onSubmit={e=>{e.preventDefault();setCounterpartBarcode(counterpartInput.trim());}}><label className="flex-1 text-xs font-semibold">Counterpart barcode (optional)<input className="mt-1 w-full rounded-lg border border-slate-300 p-2 text-sm" value={counterpartInput} maxLength={20} inputMode="numeric" onChange={e=>setCounterpartInput(e.target.value)} placeholder="EAN / UPC printed on the UK or EU pack"/></label><button type="submit" className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white">Compare this counterpart</button></form>
         {/* Statutory Factual Neutrality Banner */}
         <div className="bg-amber-50 border-b border-amber-200 px-4 py-3 flex items-start gap-2.5 text-xs text-amber-900">
           <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />

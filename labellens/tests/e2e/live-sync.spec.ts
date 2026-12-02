@@ -13,6 +13,7 @@ async function login(page: import("@playwright/test").Page, email: string, passw
 }
 
 test("customer upload appears live on the inspector dashboard", async ({ browser }) => {
+  test.skip(!process.env.SEED_CUSTOMER_PASSWORD||!process.env.SEED_INSPECTOR_PASSWORD,"Configure live Supabase and seeded account passwords first.");
   const phone = await (await browser.newContext()).newPage();
   const laptop = await (await browser.newContext()).newPage();
   await login(laptop, "inspector@labellens.test", process.env.SEED_INSPECTOR_PASSWORD!);

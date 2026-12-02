@@ -1,3 +1,5 @@
+import { createPersistedScan, persistExtractedFields, saveImageAsset } from "@/lib/scanPersistence";
+import { z } from "zod";
 // POST /api/extract-direct: Validates & optimizes images via sharp, runs Gemini Vision OCR, evaluates anti-counterfeit checks, and persists to Supabase.
 import { NextResponse } from "next/server";
 import sharp from "sharp";
@@ -128,12 +130,14 @@ async function persistScanAssetsAndFields(params: {
     confidence?: number;
     status?: string;
     panel_source?: string;
+    bounding_box?: [number,number,number,number];
   }[];
   antiCounterfeitAssessment?: {
     authenticity_score: number;
     verdict: string;
     flags: any[];
   } | null;
+  metadata?: Record<string, unknown>;
   geoLocation?: { city?: string; state?: string; lat?: number; lng?: number } | null;
 }): Promise<string[]> {
   const admin = supabaseAdmin();
@@ -155,18 +159,7 @@ async function persistScanAssetsAndFields(params: {
     }
 
     const dim = params.dims.get(idx);
-    const { data: assetRow, error: assetErr } = await admin
-      .from("image_assets")
-      .insert({
-        scan_id: params.scanId,
-        owner_id: params.ownerId,
-        panel: dbPanel,
-        storage_key: storageKey,
-        width: dim?.width ?? null,
-        height: dim?.height ?? null,
-      })
-      .select("id")
-      .single();
+    const {data:assetRow,error:assetErr}=await saveImageAsset(admin,{scan_id:params.scanId,owner_id:params.ownerId,panel:dbPanel,storage_key:storageKey,width:dim?.width??null,height:dim?.height??null});
 
     if (assetErr) {
       console.error("Supabase image_assets insert error:", assetErr);
@@ -197,9 +190,10 @@ async function persistScanAssetsAndFields(params: {
           : "ok",
       source_asset_id:
         (f.panel_source ? assetMap.get(f.panel_source) : undefined) || fallbackAssetId,
+      bounding_box: f.bounding_box ?? null,
     }));
 
-    const { error: fieldsErr } = await admin.from("extracted_fields").insert(fieldRows);
+    const { error: fieldsErr } = await persistExtractedFields(admin, params.ownerId, params.scanId, fieldRows, params.metadata);
     if (fieldsErr) {
       console.error("Supabase extracted_fields insert error:", fieldsErr);
       warnings.push(`Failed to persist extracted fields: ${fieldsErr.message}`);
@@ -242,7 +236,9 @@ export async function POST(req: Request) {
       geoLocation,
       offlineSync,
       offlineRecord,
+      requestId,
     } = body as {
+      requestId?: string;
       images?: IncomingImage[];
       title?: string;
       scanType?: string;
@@ -288,16 +284,7 @@ export async function POST(req: Request) {
         );
       }
 
-      const { data: scanRow, error: scanInsertErr } = await admin
-        .from("scans")
-        .insert({
-          title: title?.trim() || "Offline Package Scan",
-          owner_id: ownerId,
-          scan_type: scanType === "draft_label" ? "draft_label" : "product",
-          status: "needs_review",
-        })
-        .select("id")
-        .single();
+      const { data: scanRow, error: scanInsertErr } = await createPersistedScan(admin,{ownerId,title:title?.trim()||"Offline Package Scan",scanType,requestId:z.string().uuid().safeParse(requestId).success?requestId:undefined,offlineId:offlineRecord.id,state:offlineRecord.geoLocation?.state||geoLocation?.state,city:offlineRecord.geoLocation?.city||geoLocation?.city});
 
       if (scanInsertErr || !scanRow?.id) {
         console.error("Offline sync scan insert error:", scanInsertErr);
@@ -329,7 +316,6 @@ export async function POST(req: Request) {
       const effectiveGeo = offlineRecord.geoLocation || geoLocation || null;
       const templates = await loadMergedTemplates();
       const antiCounterfeitAssessment =
-        offlineRecord.antiCounterfeit ||
         evaluateAntiCounterfeit(
           syncedFields.map((f) => ({ key: f.key, value: f.value })),
           { barcode, batchNumber, geoLocation: effectiveGeo || undefined },
@@ -344,7 +330,13 @@ export async function POST(req: Request) {
         fields: syncedFields,
         antiCounterfeitAssessment,
         geoLocation: effectiveGeo,
+        metadata: {rawOcrText:offlineRecord.rawOcrText,provider:offlineRecord.extractionSource||"offline_tesseract",offlineId:offlineRecord.id},
       });
+
+      for(const field of offlineRecord.fields.filter(f=>typeof f.correctedValue === "string")){
+        const lookup=await admin.from("extracted_fields").select("id").eq("scan_id",scanRow.id).eq("key",canonicalizeFieldKey(field.key)).order("updated_at",{ascending:false}).limit(1).maybeSingle();
+        if(lookup.data){const correction=await admin.rpc("ll_correct_field",{p_actor:ownerId,p_scan:scanRow.id,p_field:lookup.data.id,p_value:field.correctedValue});if(correction.error)persistenceWarnings.push("A pending correction could not be committed. Retry synchronization.");}
+      }
 
       const { error: auditErr } = await admin.from("audit_events").insert({
         actor_id: ownerId,
@@ -453,16 +445,7 @@ export async function POST(req: Request) {
       title
     );
 
-    const { data: scanRow, error: scanInsertErr } = await admin
-      .from("scans")
-      .insert({
-        title: resolvedTitle,
-        owner_id: ownerId,
-        scan_type: scanType === "draft_label" ? "draft_label" : "product",
-        status: "needs_review",
-      })
-      .select("id")
-      .single();
+    const { data: scanRow, error: scanInsertErr } = await createPersistedScan(admin,{ownerId,title:resolvedTitle,scanType,requestId:z.string().uuid().safeParse(requestId).success?requestId:undefined,state:geoLocation?.state,city:geoLocation?.city});
 
     if (scanInsertErr || !scanRow?.id) {
       console.error("Supabase scan insert error:", scanInsertErr);
@@ -483,6 +466,7 @@ export async function POST(req: Request) {
       fields: mergedFields,
       antiCounterfeitAssessment,
       geoLocation: geoLocation || null,
+      metadata: {provider:"online_gemini",model:extraction.model,latencyMs:extraction.latencyMs,detected_panels:extraction.detected_panels},
     });
 
     return NextResponse.json({

@@ -69,3 +69,16 @@
 ::-webkit-scrollbar-thumb {
   @apply bg-slate-300 rounded-full hover:bg-slate-400;
 }
+
+/* Appearance preference preserves the original light theme by default. */
+html.dark {color-scheme:dark;--bg-canvas:#0f172a;--card-bg:#172033;--border-color:#334155;--text-primary:#f1f5f9;--text-secondary:#cbd5e1;--text-muted:#94a3b8;}
+html.dark body {background-color:var(--bg-canvas);color:var(--text-primary);}
+html.dark .bg-white,html.dark .bg-white\/95 {background-color:#172033;}
+html.dark .bg-slate-50,html.dark .bg-slate-100 {background-color:#111c2f;}
+html.dark .text-slate-900,html.dark .text-slate-800,html.dark input,html.dark select,html.dark textarea {color:#f1f5f9;}
+html.dark .text-slate-700,html.dark .text-slate-600 {color:#cbd5e1;}
+html.dark .text-slate-500 {color:#94a3b8;}
+html.dark .border-slate-200,html.dark .border-slate-300 {border-color:#334155;}
+html.dark input,html.dark select,html.dark textarea {background-color:#172033;border-color:#334155;}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;}}
+@media print {header,nav,button,.theme-toggle,.surveillance-filters{display:none!important}dialog[open]{position:static;max-height:none;overflow:visible;width:100%;border:0}body{background:white!important;color:black!important}.ll-workspace .customer-card{break-inside:avoid}}

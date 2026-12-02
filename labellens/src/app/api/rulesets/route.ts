@@ -156,7 +156,7 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = await req.json();
-    const { ruleId, stepUpPassword, updateData } = body;
+    const { ruleId, stepUpPassword, updateData, expectedVersion } = body;
 
     if (
       typeof stepUpPassword !== "string" ||
@@ -209,33 +209,8 @@ export async function POST(req: NextRequest) {
       patch.status = updateData.status;
     }
 
-    const { data: updatedRule, error: updateErr } = await admin
-      .from("compliance_rulesets")
-      .update(patch)
-      .eq("id", ruleId)
-      .select("*")
-      .single();
-
-    if (updateErr || !updatedRule) {
-      return NextResponse.json(
-        { error: updateErr?.message || "Failed to update rule in Postgres" },
-        { status: 500 }
-      );
-    }
-
-    const { error: auditErr } = await admin.from("audit_events").insert({
-      actor_id: session.userId,
-      action: "rule.amended",
-      target_type: "ruleset",
-      detail: {
-        rule_id: ruleId,
-        version: nextVersion,
-        status: updatedRule.status,
-      },
-    });
-    if (auditErr) {
-      console.warn("Audit log warning on rule amendment:", auditErr.message);
-    }
+    const {data:updatedRule,error:updateErr}=await admin.rpc("ll_amend_rule",{p_actor:session.userId,p_rule:ruleId,p_patch:{...(typeof patch.description === "string"?{description:patch.description}:{}),...(typeof patch.status === "string"?{status:patch.status}:{})},p_expected:typeof expectedVersion === "string"?expectedVersion:existing.version});
+    if(updateErr)return NextResponse.json({error:updateErr.code === "40001"?"Another inspector amended this rule. Reload and review the latest version.":"Atomic amendments require migration 0008. Apply it and retry."},{status:updateErr.code === "40001"?409:503});
 
     return NextResponse.json({ success: true, updatedRule });
   } catch (err: any) {

@@ -20,8 +20,8 @@ export default async function ManufacturerPortalPage() {
   const scans = await loadRolePortalScans(session);
 
   return (
-    <PortalShell role="manufacturer" userEmail={session.email} isDemo={session.isDemo}>
-      <ManufacturerDashboard initialScans={scans} />
+    <PortalShell userId={session.userId} role="manufacturer" userEmail={session.email} isDemo={session.isDemo}>
+      <ManufacturerDashboard initialScans={scans} userId={session.userId} />
     </PortalShell>
   );
 }

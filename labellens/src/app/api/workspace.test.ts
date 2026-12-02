@@ -1,0 +1,21 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+const mocks=vi.hoisted(()=>({session:vi.fn(),rpc:vi.fn(),from:vi.fn()}));
+vi.mock("@/lib/auth",()=>({getSession:mocks.session}));
+vi.mock("@/lib/supabaseServer",()=>({supabaseAdmin:()=>({rpc:mocks.rpc,from:mocks.from})}));
+import { POST as complaint } from "./customer/complaints/route";
+import { POST as review } from "./customer/review/route";
+import { POST as dispatch } from "./manufacturer/dispatch/route";
+import { POST as action } from "./inspector/actions/route";
+import { readEvidence } from "@/core/customer/evidence";
+const id="11111111-1111-4111-8111-111111111111";
+const request=(data:unknown)=>new Request("http://localhost/api",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(data)});
+const details={productName:"Millet snack",brand:"Example",batch:"KA-101",state:"Karnataka",city:"Bengaluru",category:"Suspected Counterfeit / Fake",description:"The purchased package has a label that needs investigation.",requestId:id};
+beforeEach(()=>{vi.clearAllMocks();mocks.session.mockResolvedValue({userId:id,role:"customer"});mocks.rpc.mockResolvedValue({data:id,error:null});});
+describe("workspace API boundaries",()=>{
+  it("denies anonymous callers and wrong roles before privileged access",async()=>{mocks.session.mockResolvedValue(null);expect((await complaint(request(details))).status).toBe(401);mocks.session.mockResolvedValue({userId:id,role:"customer"});expect((await dispatch(request({}))).status).toBe(403);expect((await action(request({}))).status).toBe(403);expect(mocks.rpc).not.toHaveBeenCalled();expect(mocks.from).not.toHaveBeenCalled();});
+  it("takes complaint ownership from the verified session and keeps retry identity",async()=>{expect((await complaint(request(details))).status).toBe(201);expect(mocks.rpc).toHaveBeenCalledWith("ll_submit_complaint",expect.objectContaining({p_actor:id,p_request:id}));expect((await complaint(request({...details,owner_id:"forged"}))).status).toBe(400);});
+  it("requires complete review evidence and forwards its version",async()=>{const values=readEvidence([]).evidence;expect((await review(request({scanId:id,confirmed:true,values,expectedVersion:7}))).status).toBe(200);expect(mocks.rpc).toHaveBeenCalledWith("ll_save_review",expect.objectContaining({p_actor:id,p_expected:7,p_basis:"unknown"}));expect((await review(request({scanId:id,confirmed:true,values:{basis:"100g"},expectedVersion:0}))).status).toBe(400);});
+  it("reports concurrency conflicts without exposing database internals",async()=>{mocks.rpc.mockResolvedValue({data:null,error:{code:"40001",message:"private connection details"}});const response=await review(request({scanId:id,confirmed:true,values:readEvidence([]).evidence,expectedVersion:0}));expect(response.status).toBe(409);expect(await response.text()).not.toContain("private connection");});
+  it("requires explicit source confirmation before recall or counterfeit decisions",async()=>{mocks.session.mockResolvedValue({userId:id,role:"inspector"});const data={complaintId:id,action:"RECALL_BATCH",note:"Reviewed the source evidence and exact registered batch.",expectedVersion:0,requestId:id,batchId:id};expect((await action(request(data))).status).toBe(400);expect(mocks.rpc).not.toHaveBeenCalled();expect((await action(request({...data,confirmed:true}))).status).toBe(200);});
+  it("expands validated dispatch ranges only after manufacturer authorization",async()=>{mocks.session.mockResolvedValue({userId:id,role:"manufacturer"});const data={productId:id,start:"KA-101",end:"KA-103",authorized_states:["Karnataka"],manufacture_date:"2026-01-01",expiry_date:"2099-01-01",dispatch_date:"2026-01-02",dispatch_status:"DISTRIBUTED"};expect((await dispatch(request(data))).status).toBe(200);expect(mocks.rpc).toHaveBeenCalledWith("ll_save_dispatch",expect.objectContaining({p_actor:id,p_data:expect.objectContaining({batch_numbers:["KA-101","KA-102","KA-103"]})}));});
+});

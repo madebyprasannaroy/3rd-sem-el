@@ -1,6 +1,9 @@
 "use client";
+import { scanCacheKey, scanListKey } from "@/lib/localScanCache";
 
 import { useState, useEffect } from "react";
+import { readEvidence } from "@/core/customer/evidence";
+import { nutrient } from "@/core/customer/analysis";
 import Link from "next/link";
 import {
   Camera,
@@ -24,6 +27,7 @@ interface CustomerDashboardProps {
 }
 
 interface PackSummarySnapshot {
+  basisLabel?: string;
   sugarGrams: number | null;
   sodiumMg: number | null;
   saturatedFatGrams: number | null;
@@ -59,32 +63,8 @@ function parseNutrientNumber(raw?: string | null): number | null {
 function derivePackSummary(fields: ExtractedFieldMinimal[]): PackSummarySnapshot {
   if (!fields || fields.length === 0) return EMPTY_SUMMARY;
 
-  const sugarRaw =
-    fields.find((f) => f.key.toLowerCase() === "total_sugar_g")?.value ||
-    fields.find((f) => f.key.toLowerCase() === "sugar_per_100g")?.value ||
-    fields.find((f) => f.key.toLowerCase().includes("sugar") && !f.key.toLowerCase().includes("added"))?.value ||
-    fields.find((f) => f.key.toLowerCase().includes("sugar"))?.value;
-  const sodiumRaw =
-    fields.find((f) => f.key.toLowerCase() === "sodium_mg")?.value ||
-    fields.find((f) => f.key.toLowerCase().includes("sodium"))?.value;
-  const satFatRaw = fields.find((f) => f.key.toLowerCase().includes("saturated_fat"))?.value;
-  const transFatRaw = fields.find((f) => f.key.toLowerCase().includes("trans_fat"))?.value;
-
-  const str = (exactKey: string) =>
-    fields.find((f) => f.key.toLowerCase() === exactKey)?.value || null;
-  const netQtyField = fields.find((f) => f.key.toLowerCase() === "net_quantity");
-
-  return {
-    sugarGrams: parseNutrientNumber(sugarRaw),
-    sodiumMg: parseNutrientNumber(sodiumRaw),
-    saturatedFatGrams: parseNutrientNumber(satFatRaw),
-    transFatGrams: parseNutrientNumber(transFatRaw),
-    ingredients: str("ingredients"),
-    allergens: str("allergens"),
-    netQuantity: netQtyField?.value
-      ? `${netQtyField.value}${netQtyField.unit ? ` ${netQtyField.unit}` : ""}`
-      : null,
-  };
+  const e=readEvidence(fields.map((f,index)=>({...f,id:String(index),unit:f.unit??null,confidence:null,status:"uncertain"}))).evidence;
+  return {sugarGrams:nutrient(e.sugar,"g"),sodiumMg:nutrient(e.sodium,"mg"),saturatedFatGrams:nutrient(e.saturatedFat,"g"),transFatGrams:nutrient(e.transFat,"g"),ingredients:e.ingredients||null,allergens:e.allergens||null,netQuantity:e.netQuantity||null,basisLabel:e.basis==="unknown"?"Nutrition basis not confirmed":e.basis==="serving"?`Per serving (${e.servingSize||"size not confirmed"})`:`Per ${e.basis==="100ml"?"100 ml":"100 g"}`};
 }
 
 export default function CustomerDashboard({ initialScans, userId }: CustomerDashboardProps) {
@@ -103,7 +83,7 @@ export default function CustomerDashboard({ initialScans, userId }: CustomerDash
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
-      const stored = localStorage.getItem("labellens_scan_list");
+      const stored = localStorage.getItem(scanListKey());
       if (stored) {
         const parsed = JSON.parse(stored);
         if (Array.isArray(parsed) && parsed.length > 0) {
@@ -147,9 +127,11 @@ export default function CustomerDashboard({ initialScans, userId }: CustomerDash
     let cancelled = false;
 
     const loadFields = async () => {
+      if(navigator.onLine){try{const response=await fetch(`/api/scans/${selectedScanId}/fields`,{cache:"no-store"});if(response.ok){const data=await response.json();const fields:ExtractedFieldMinimal[]=data.fields??[];if(!cancelled){setSelectedFields(fields);setPackSummary(derivePackSummary(fields));}return;}}catch{}}
+
       if (typeof window !== "undefined") {
         try {
-          const raw = localStorage.getItem(`labellens_scan_${selectedScanId}`);
+          const raw = localStorage.getItem(scanCacheKey(selectedScanId));
           if (raw) {
             const parsed = JSON.parse(raw);
             const fields: ExtractedFieldMinimal[] = parsed?.extraction?.fields || [];
@@ -184,8 +166,10 @@ export default function CustomerDashboard({ initialScans, userId }: CustomerDash
       }
     };
 
-    loadFields();
+    void loadFields();
+    const wake=()=>{void loadFields();};const timer=window.setInterval(wake,15000);window.addEventListener("focus",wake);window.addEventListener("online",wake);
     return () => {
+      window.clearInterval(timer);window.removeEventListener("focus",wake);window.removeEventListener("online",wake);
       cancelled = true;
     };
   }, [selectedScanId]);
@@ -286,6 +270,7 @@ export default function CustomerDashboard({ initialScans, userId }: CustomerDash
           sodiumMg={packSummary.sodiumMg}
           saturatedFatGrams={packSummary.saturatedFatGrams}
           transFatGrams={packSummary.transFatGrams}
+          basisLabel={packSummary.basisLabel}
           servingGrams={100}
         />
 

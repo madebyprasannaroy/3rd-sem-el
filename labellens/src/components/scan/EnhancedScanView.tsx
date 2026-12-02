@@ -1,6 +1,9 @@
 "use client";
+import { scanCacheKey } from "@/lib/localScanCache";
 
 import { useEffect, useState } from "react";
+import { readEvidence } from "@/core/customer/evidence";
+import { nutrient } from "@/core/customer/analysis";
 import Link from "next/link";
 import { supabaseBrowser } from "@/lib/supabaseBrowser";
 import { getPhotosFromIndexedDB } from "@/lib/scanStorage";
@@ -34,6 +37,9 @@ import {
   getOfflineInspection,
   getInspectionPhotos,
   updateOfflineInspection,
+  saveOfflineInspection,
+  saveInspectionPhotos,
+  enqueueForSync,
 } from "@/lib/offline/offlineInspectionStore";
 
 export interface Field {
@@ -54,6 +60,7 @@ export interface Photo {
 }
 
 interface EnhancedScanViewProps {
+  userId?: string;
   scanId: string;
   role?: Role;
   initialTitle?: string | null;
@@ -85,6 +92,7 @@ function toBboxPct(rawBox?: [number, number, number, number]): Field["bbox"] | u
 }
 
 export default function EnhancedScanView({
+  userId,
   scanId,
   role = "customer",
   initialTitle,
@@ -119,7 +127,7 @@ export default function EnhancedScanView({
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
-      const saved = localStorage.getItem(`labellens_scan_${scanId}`);
+      const saved = localStorage.getItem(scanCacheKey(scanId));
       if (saved) {
         const parsed = JSON.parse(saved);
         if (parsed.scanType) setScanType(parsed.scanType);
@@ -214,7 +222,8 @@ export default function EnhancedScanView({
     // Fallback hydration from IndexedDB offline inspection store (survives localStorage pruning)
     getOfflineInspection(scanId)
       .then((rec) => {
-        if (!rec) return;
+        if (!rec || (userId && rec.ownerId !== userId)) return;
+        if(rec.serverId && rec.serverId!==scanId){window.location.replace(`/scan/${rec.serverId}`);return;}
         if (rec.title) setTitle((prev) => (prev === "New Package Scan" ? rec.title : prev));
         if (rec.scanType) setScanType((prev) => prev || rec.scanType);
         if (rec.rawOcrText) setRawOcrText((prev) => prev || rec.rawOcrText || null);
@@ -243,7 +252,9 @@ export default function EnhancedScanView({
       .catch(() => {});
 
     getInspectionPhotos(scanId)
-      .then((offlinePhotos) => {
+      .then(async (offlinePhotos) => {
+        const record=await getOfflineInspection(scanId);
+        if(userId && record?.ownerId!==userId)return;
         if (!offlinePhotos || offlinePhotos.length === 0) return;
         setPhotosList((prev) => {
           if (prev.length > 0 && prev.some((p) => p.url)) return prev;
@@ -327,11 +338,11 @@ export default function EnhancedScanView({
         if (data.ok && data.assessment) {
           setAntiCounterfeit(data.assessment);
           try {
-            const saved = localStorage.getItem(`labellens_scan_${scanId}`);
+            const saved = localStorage.getItem(scanCacheKey(scanId));
             if (saved) {
               const parsed = JSON.parse(saved);
               parsed.anti_counterfeit = data.assessment;
-              localStorage.setItem(`labellens_scan_${scanId}`, JSON.stringify(parsed));
+              localStorage.setItem(scanCacheKey(scanId), JSON.stringify(parsed));
             }
           } catch {}
         }
@@ -395,6 +406,14 @@ export default function EnhancedScanView({
     };
   }, [scanId, fields]);
 
+  useEffect(() => {
+    if(!/^[0-9a-f-]{36}$/i.test(scanId)||editingFieldId)return;
+    const controller=new AbortController();let active=true;
+    const refresh=async()=>{try{const response=await fetch(`/api/scans/${scanId}/snapshot`,{cache:"no-store",signal:controller.signal});if(!response.ok)return;const data=await response.json();if(!active)return;setStatus(data.record.status);setFields(projectScanFieldsForRole((data.fields??[]).filter((f:Field)=>!f.key.startsWith("review_")&&!f.key.includes("ocr_text")).map((f:Field&{bounding_box?:[number,number,number,number]})=>({...f,bbox:toBboxPct(f.bounding_box)})),role));setPhotosList(data.photos??[]);setLegalMetrologyReport(null);}catch{/* Retain the last source-linked snapshot. */}};
+    const wake=()=>{void refresh();};window.addEventListener("online",wake);window.addEventListener("focus",wake);const timer=window.setInterval(wake,60000);void refresh();
+    return()=>{active=false;controller.abort();window.clearInterval(timer);window.removeEventListener("online",wake);window.removeEventListener("focus",wake);};
+  },[scanId,role,editingFieldId]);
+
   async function saveField(f: Field, newValue: string) {
     if (newValue === f.value) {
       setEditingFieldId(null);
@@ -406,7 +425,8 @@ export default function EnhancedScanView({
       item.id === f.id ? { ...item, value: newValue, status: "ok", confidence: 1 } : item
     );
 
-    const recomputeLocalAndPersist = async () => {
+    const recomputeLocalAndPersist = async (queue = false) => {
+      let savedOnDevice=false;
       const updatedReport = runLegalMetrologyChecks(
         updatedFields.map((item) => ({
           key: item.key,
@@ -419,7 +439,7 @@ export default function EnhancedScanView({
       setLegalMetrologyReport(updatedReport);
 
       try {
-        const saved = localStorage.getItem(`labellens_scan_${scanId}`);
+        const saved = localStorage.getItem(scanCacheKey(scanId));
         if (saved) {
           const parsed = JSON.parse(saved);
           if (parsed.extraction?.fields) {
@@ -428,25 +448,22 @@ export default function EnhancedScanView({
             );
           }
           parsed.legal_metrology_report = updatedReport;
-          localStorage.setItem(`labellens_scan_${scanId}`, JSON.stringify(parsed));
+          localStorage.setItem(scanCacheKey(scanId), JSON.stringify(parsed));
+          savedOnDevice=true;
         }
       } catch {}
 
       try {
-        await updateOfflineInspection(scanId, {
-          fields: updatedFields.map((item) => ({
-            key: item.key,
-            value: item.value,
-            unit: item.unit,
-            confidence: item.confidence ?? 1,
-            status: item.status,
-            panel_source: item.panel_source || "unknown",
-            correctedValue: item.id === f.id ? newValue : undefined,
-            reviewed: true,
-          })),
-          legalMetrologyReport: updatedReport,
-        });
+        const existing=await getOfflineInspection(scanId);
+        const durableFields=updatedFields.map(item=>({key:item.key,value:item.value,unit:item.unit,confidence:item.confidence??1,status:item.status,panel_source:item.panel_source??"unknown",correctedValue:item.id===f.id?newValue:existing?.fields.find(old=>old.key===item.key)?.correctedValue,reviewed:item.id===f.id}));
+        if(existing&&(!userId||existing.ownerId===userId)){await updateOfflineInspection(scanId,{fields:durableFields,legalMetrologyReport:updatedReport,...(queue?{synced:false}:{})});savedOnDevice=true;}
+        else if(queue&&userId&&role!=="inspector"){
+          await saveOfflineInspection({id:scanId,ownerId:userId,serverId:/^[0-9a-f-]{36}$/i.test(scanId)?scanId:undefined,title,scanType:scanType==="draft_label"?"draft_label":"product",status:"needs_review",createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),extractionSource:extractionSource==="offline_tesseract"?"offline_tesseract":"online_gemini",fields:durableFields,synced:false,legalMetrologyReport:updatedReport});
+          const cachedPhotos=await getPhotosFromIndexedDB(scanId);if(cachedPhotos)await saveInspectionPhotos(scanId,cachedPhotos);savedOnDevice=true;
+        }
+        if(queue&&userId&&role!=="inspector")await enqueueForSync(scanId);
       } catch {}
+      return savedOnDevice;
     };
 
     try {
@@ -466,8 +483,8 @@ export default function EnhancedScanView({
       setTimeout(() => setSaveMessage(null), 3000);
     } catch {
       setFields(updatedFields);
-      await recomputeLocalAndPersist();
-      setSaveMessage(`✓ Updated ${f.key} (Saved Locally)`);
+      const kept=await recomputeLocalAndPersist(true);
+      setSaveMessage(kept ? `Updated ${f.key} on this device. Reconnect to sync or retry saving.` : `Could not save ${f.key}. Keep this page open and retry.`);
       setTimeout(() => setSaveMessage(null), 3000);
     } finally {
       setEditingFieldId(null);
@@ -524,10 +541,12 @@ export default function EnhancedScanView({
   const ingredientsVal = fields.find((f) => f.key === "ingredients")?.value;
   const allergensVal = fields.find((f) => f.key === "allergens")?.value;
 
-  const sugarVal = parseNutrientNumber(sugarField);
-  const sodiumVal = parseNutrientNumber(sodiumField);
-  const satFatVal = parseNutrientNumber(satFatField);
-  const transFatVal = parseNutrientNumber(transFatField);
+  const normalizedEvidence=readEvidence(fields).evidence;
+  const basisLabel=normalizedEvidence.basis==="unknown"?"Nutrition basis not confirmed":normalizedEvidence.basis==="serving"?`Per serving (${normalizedEvidence.servingSize||"size not confirmed"})`:`Per ${normalizedEvidence.basis==="100ml"?"100 ml":"100 g"}`;
+  const sugarVal = nutrient(normalizedEvidence.sugar,"g");
+  const sodiumVal = nutrient(normalizedEvidence.sodium,"mg");
+  const satFatVal = nutrient(normalizedEvidence.saturatedFat,"g");
+  const transFatVal = nutrient(normalizedEvidence.transFat,"g");
 
   const qrRawField = fields.find((f) => canonicalizeFieldKey(f.key) === "qr_code_data")?.value;
   const parsedQrItems = qrRawField
@@ -1027,7 +1046,7 @@ export default function EnhancedScanView({
           {viewConfig.showPlainLanguageNutrition && (
             <>
               {sugarVal !== null || sodiumVal !== null || satFatVal !== null ? (
-                <PlainLanguageNutrition
+                <PlainLanguageNutrition basisLabel={basisLabel}
                   sugarGrams={sugarVal}
                   sodiumMg={sodiumVal}
                   saturatedFatGrams={satFatVal}

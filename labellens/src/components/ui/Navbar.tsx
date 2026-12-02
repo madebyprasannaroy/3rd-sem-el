@@ -1,11 +1,13 @@
 "use client";
 
+import { setLocalAccount } from "@/lib/localScanCache";
 import Link from "next/link";
 import { useState } from "react";
 import { QrCode, ScanLine, LogOut, ShieldCheck } from "lucide-react";
 import type { Role } from "@/core/roles";
 import { getPortalPathForRole, getRoleViewConfig } from "@/core/roleView";
 import { supabaseBrowser } from "@/lib/supabaseBrowser";
+import ThemeToggle from "@/components/ThemeToggle";
 import ConnectivityPill from "@/components/ui/ConnectivityPill";
 
 interface NavbarProps {
@@ -13,7 +15,7 @@ interface NavbarProps {
   userEmail?: string;
 }
 
-export default function Navbar({ role = "customer" }: NavbarProps) {
+export default function Navbar({ role = "customer", userEmail }: NavbarProps) {
   const [loggingOut, setLoggingOut] = useState(false);
 
   const roleLabels: Record<Role, { label: string; badgeClass: string; desc: string }> = {
@@ -46,6 +48,8 @@ export default function Navbar({ role = "customer" }: NavbarProps) {
         body: JSON.stringify({ clear: true }),
       });
       await supabaseBrowser().auth.signOut();
+      setLocalAccount(null);
+      if ("caches" in window) { for (const name of await caches.keys()) if(name.startsWith("labellens-pages-")) await caches.delete(name); }
     } catch (e) {
       console.error("Sign out error:", e);
     } finally {
@@ -67,7 +71,7 @@ export default function Navbar({ role = "customer" }: NavbarProps) {
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <span className="font-bold text-lg text-slate-900 tracking-tight">LabelLens</span>
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 shrink-0">
+                <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 shrink-0">
                   <span className="text-[11px]">🇮🇳</span> India Edition
                 </span>
               </div>
@@ -90,7 +94,9 @@ export default function Navbar({ role = "customer" }: NavbarProps) {
         </div>
 
         {/* Right action controls */}
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-1.5 sm:gap-2.5">
+          <span className="hidden xl:inline text-xs text-slate-500 max-w-40 truncate" title={userEmail}>{userEmail}</span>
+          <ThemeToggle />
           <ConnectivityPill />
           <Link
             href={role === "manufacturer" ? "/scan/new?type=draft_label" : "/scan/new"}

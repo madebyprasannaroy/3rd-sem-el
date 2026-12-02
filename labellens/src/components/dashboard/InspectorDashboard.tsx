@@ -16,6 +16,9 @@ import {
 import type { ScanRow } from "@/components/LiveScanList";
 import LiveScanList from "@/components/LiveScanList";
 import OfflineSyncBanner from "@/components/ui/OfflineSyncBanner";
+import RealtimeStatus from "@/components/ui/RealtimeStatus";
+import InspectorCommandCenter from "@/components/inspector/InspectorCommandCenter";
+import { EMPTY_INSPECTOR } from "@/core/inspector";
 import {
   listOfflineInspections,
   type OfflineInspectionRecord,
@@ -44,8 +47,8 @@ interface RuleItem {
   last_modified_by: string;
 }
 
-export default function InspectorDashboard({ initialScans }: { initialScans: ScanRow[] }) {
-  const [activeTab, setActiveTab] = useState<"live-feed" | "rules" | "audit">("live-feed");
+export default function InspectorDashboard({ initialScans, userId }: { initialScans: ScanRow[]; userId: string }) {
+  const [activeTab, setActiveTab] = useState<"live-feed" | "rules" | "audit" | "command">("live-feed");
   const [offlineScans, setOfflineScans] = useState<OfflineInspectionRecord[]>([]);
   const [rules, setRules] = useState<RuleItem[]>([]);
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
@@ -60,7 +63,7 @@ export default function InspectorDashboard({ initialScans }: { initialScans: Sca
 
   useEffect(() => {
     listOfflineInspections()
-      .then((records) => setOfflineScans(records))
+      .then((records) => setOfflineScans(records.filter(r => r.ownerId === userId)))
       .catch(() => {});
 
     fetch("/api/rulesets")
@@ -95,6 +98,7 @@ export default function InspectorDashboard({ initialScans }: { initialScans: Sca
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ruleId: targetRule.id,
+          expectedVersion: targetRule.version,
           stepUpPassword: password,
           updateData: {
             description: amendmentText.trim() || targetRule.description,
@@ -147,8 +151,7 @@ export default function InspectorDashboard({ initialScans }: { initialScans: Sca
           <div className="bg-white/15 backdrop-blur-sm border border-white/25 rounded-xl px-4 py-2.5 text-right">
             <span className="text-[11px] text-amber-50 block font-mono">Surveillance Status</span>
             <span className="text-xs font-bold text-white flex items-center justify-end gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-emerald-300 animate-ping" />
-              Live Realtime Active
+              <RealtimeStatus />
             </span>
           </div>
         </div>
@@ -156,6 +159,7 @@ export default function InspectorDashboard({ initialScans }: { initialScans: Sca
 
       {/* Navigation Tabs (Light Mode) */}
       <div className="flex flex-wrap border-b border-slate-200 gap-3">
+        <button className={`px-3 py-2.5 text-sm font-bold border-b-2 ${activeTab === "command" ? "border-amber-600 text-amber-700" : "border-transparent text-slate-500"}`} onClick={() => setActiveTab("command")}>Complaints & investigations</button>
         <button
           onClick={() => setActiveTab("live-feed")}
           className={`px-3 py-2.5 text-sm font-bold border-b-2 flex items-center gap-2 transition-all ${
@@ -202,10 +206,11 @@ export default function InspectorDashboard({ initialScans }: { initialScans: Sca
         </button>
       </div>
 
+      {activeTab === "command" && <div className="ll-workspace"><InspectorCommandCenter initial={EMPTY_INSPECTOR} /></div>}
       {/* Tab 1: Live & Offline Field Feed */}
       {activeTab === "live-feed" && (
         <div className="space-y-4">
-          <OfflineSyncBanner />
+          <OfflineSyncBanner userId={userId} />
 
           {offlineScans.length > 0 && (
             <div className="bg-white rounded-xl border border-amber-200 shadow-sm overflow-hidden">

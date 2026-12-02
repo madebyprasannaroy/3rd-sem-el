@@ -1,3 +1,6 @@
+import { readEvidence } from "@/core/customer/evidence";
+import { nutritionComparison } from "@/core/customer/labelTools";
+import { validateGs1BarcodeChecksum } from "@/core/fieldCanonical";
 import { NextResponse, type NextRequest } from "next/server";
 import { getSession } from "@/lib/auth";
 import { supabaseAdmin, supabaseUser } from "@/lib/supabaseServer";
@@ -107,6 +110,8 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   }
 
   const body = await req.json().catch(() => ({}));
+  const counterpartBarcode=typeof body?.counterpartBarcode==="string"?body.counterpartBarcode.trim():"";
+  if(counterpartBarcode&&!validateGs1BarcodeChecksum(counterpartBarcode).valid)return NextResponse.json({error:"Enter a valid counterpart EAN / UPC barcode."},{status:400});
   const clientFields = Array.isArray(body?.fields) ? (body.fields as FieldItem[]) : [];
   let scanTitle = typeof body?.title === "string" ? body.title : "";
   let fields: FieldItem[] = [];
@@ -146,15 +151,14 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   const brand = findField(fields, "brand");
   const barcode = findField(fields, "barcode", "ean_13", "ean13");
   const ingredients = findField(fields, "ingredients");
-  const sugarVal = parseNumeric(findField(fields, "total_sugar_g", "sugar_per_100g"));
-  const sodiumVal = parseNumeric(findField(fields, "sodium_mg", "sodium_per_100g"));
-  const satFatVal = parseNumeric(findField(fields, "saturated_fat_g"));
-  const energyVal = parseNumeric(findField(fields, "energy_kcal"));
+  const evidence=readEvidence(fields.map((f,index)=>({...f,id:String(index),unit:f.unit??null,confidence:null,status:"uncertain"})),productName).evidence;
+  const normalized=nutritionComparison(evidence);
+  const sugarVal=normalized?.sugar??null,sodiumVal=normalized?.sodium??null,satFatVal=normalized?.saturated??null,energyVal=normalized?.energy??null;
 
   const indianProduct = {
     market: "India (Domestic Scan)",
     title: productName,
-    servingSize: "100g",
+    servingSize: evidence.basis === "unknown" ? "Unconfirmed label basis" : evidence.basis === "100ml" ? "100ml" : "100g",
     sugarPer100g: sugarVal !== null ? `${sugarVal}g` : "Not declared",
     saltOrSodium:
       sodiumVal !== null
@@ -167,7 +171,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   };
 
   const searchQuery = [brand, productName].filter(Boolean).join(" ").trim();
-  const offProduct = await fetchOpenFoodFactsProduct(barcode, searchQuery);
+  const offProduct = await fetchOpenFoodFactsProduct(counterpartBarcode||barcode,counterpartBarcode?"":searchQuery);
 
   if (!offProduct) {
     return NextResponse.json({

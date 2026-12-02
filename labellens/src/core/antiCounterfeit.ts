@@ -161,6 +161,7 @@ export function verifyBarcode(
   if (!scannedBarcode || scannedBarcode.trim() === "") return null;
   const check = validateGs1BarcodeChecksum(scannedBarcode);
   const clean = check.digits;
+  if (!check.format || /[^0-9\s-]/.test(scannedBarcode)) return {code:"INVALID_BARCODE_FORMAT",severity:"HIGH",description:"Confirm the printed EAN / UPC identifier.",expected:"8, 12 or 13 digits",detected:scannedBarcode};
 
   // GS1 Checksum verification for EAN-13, UPC-A, and EAN-8
   if (check.format && !check.valid) {
@@ -201,7 +202,7 @@ export function verifyFssaiLicense(
   const clean = scannedFssai.replace(/[^0-9]/g, "");
 
   // 1. Indian FSSAI licenses must be exactly 14 digits
-  if (clean.length !== 14) {
+  if (clean.length !== 14 || !/^[\d\s-]+$/.test(scannedFssai)) {
     return {
       code: "FSSAI_LENGTH_INVALID",
       severity: "HIGH",

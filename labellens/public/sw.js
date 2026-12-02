@@ -2,7 +2,11 @@
 // Caches self-hosted RapidOCR ONNX models, ORT WASM runtimes, manifest, icon, and visited pages
 // so offline inspector workflows work reliably even on cold page loads.
 
-const CACHE_NAME = "labellens-offline-v5";
+const CACHE_NAME = "labellens-offline-v6";
+
+const SESSION_CACHE="labellens-session-v1";
+async function activeOwner(){const cache=await caches.open(SESSION_CACHE);const record=await cache.match(new URL("/__ll_account",self.location.origin).href);return record?(await record.json()).ownerId:null;}
+self.addEventListener("message",event=>{if(event.data?.type!=="LL_ACCOUNT")return;event.waitUntil((async()=>{const previous=await activeOwner();const next=typeof event.data.ownerId==="string"?event.data.ownerId:null;if(previous!==next){for(const key of await caches.keys())if(key.startsWith("labellens-pages-"))await caches.delete(key);}const cache=await caches.open(SESSION_CACHE);await cache.put(new URL("/__ll_account",self.location.origin).href,new Response(JSON.stringify({ownerId:next}),{headers:{"content-type":"application/json"}}));})());});
 
 const PRECACHE_ASSETS = [
   "/manifest.json",
@@ -42,7 +46,7 @@ self.addEventListener("activate", (event) => {
     caches.keys().then((keys) =>
       Promise.all(
         keys
-          .filter((key) => key !== CACHE_NAME)
+          .filter((key) => key.startsWith("labellens-offline-") && key !== CACHE_NAME)
           .map((key) => caches.delete(key))
       )
     )
@@ -82,27 +86,11 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Network-first with dynamic page caching & offline fallback for app navigations
-  if (request.mode === "navigate") {
-    event.respondWith(
-      fetch(request)
-        .then((res) => {
-          if (res && res.ok && !res.redirected) {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-          }
-          return res;
-        })
-        .catch(async () => {
-          const cached = await caches.match(request);
-          if (cached) return cached;
-          return (
-            (await caches.match("/scan/new")) ||
-            (await caches.match("/inspector")) ||
-            (await caches.match("/consumer")) ||
-            Response.error()
-          );
-        })
-    );
-  }
+  // Account-bound navigation snapshots preserve offline capture without sharing
+  // authenticated HTML between device accounts. API responses are never cached.
+  if(request.mode==="navigate")event.respondWith((async()=>{
+    const owner=await activeOwner();const name=owner?`labellens-pages-${owner}`:"labellens-pages-public";const cache=await caches.open(name);
+    try{const response=await fetch(request);if(response.ok&&!response.redirected&&(owner||url.pathname==="/login"))await cache.put(request,response.clone());return response;}
+    catch{const exact=await cache.match(request);if(exact)return exact;if(owner)return (await cache.match("/scan/new"))||(await cache.match("/inspector"))||(await cache.match("/consumer"))||Response.error();return Response.error();}
+  })());
 });

@@ -264,7 +264,7 @@ function checkNetQuantity(fields: FieldInput[]): RuleFinding {
 
   // Check for prohibited misleading qualifiers
   const lowerVal = val.toLowerCase();
-  const foundProhibited = PROHIBITED_QUALIFIERS.find((q) => lowerVal.includes(q));
+  const foundProhibited = PROHIBITED_QUALIFIERS.find((q) => new RegExp(`\\b${q}\\b`, "i").test(lowerVal));
   if (foundProhibited) {
     return {
       ruleId: "LM-PC-R6-NETQTY",
@@ -446,7 +446,7 @@ function checkMRP(fields: FieldInput[], extraRawText?: string): RuleFinding {
   if (mrpMatches && mrpMatches.length > 1) {
     const prices = mrpMatches
       .map((m) => {
-        const num = m.match(/(\d+(?:\.\d+)?)/);
+        const num = m.match(/(\d[\d,]*(?:\.\d+)?)/);
         return num ? parseFloat(num[1].replace(/,/g, "")) : NaN;
       })
       .filter((n) => Number.isFinite(n) && n > 0);

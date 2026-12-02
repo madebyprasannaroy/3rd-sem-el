@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { saveImageAsset } from "@/lib/scanPersistence";
 // POST /api/scans/:id/images: validates, cleans (strips metadata, resizes) and stores one panel photo, then records it.
 import { NextResponse } from "next/server";
 import sharp from "sharp";
@@ -50,25 +52,14 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     }
 
     const dbPanel = normalizePanelForDb(panel);
-    const key = `${scan.owner_id}/${params.id}/${dbPanel}-${Date.now()}.jpg`;
-    const up = await sb.storage.from("scan-images").upload(key, out, { contentType: "image/jpeg" });
+    const key = `${scan.owner_id}/${params.id}/${dbPanel}-${createHash("sha256").update(out).digest("hex")}.jpg`;
+    const up = await sb.storage.from("scan-images").upload(key, out, { contentType: "image/jpeg", upsert:true });
     if (up.error) {
       console.error("Image upload error:", up.error);
       return NextResponse.json({ error: `Storage upload failed: ${up.error.message}` }, { status: 500 });
     }
 
-    const { data, error } = await sb
-      .from("image_assets")
-      .insert({
-        scan_id: params.id,
-        owner_id: scan.owner_id,
-        panel: dbPanel,
-        storage_key: key,
-        width,
-        height,
-      })
-      .select("id")
-      .single();
+    const {data,error}=await saveImageAsset(supabaseAdmin(),{scan_id:params.id,owner_id:scan.owner_id,panel:dbPanel,storage_key:key,width,height});
 
     if (error || !data?.id) {
       console.error("Image asset insert error:", error);

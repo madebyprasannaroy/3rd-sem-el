@@ -62,6 +62,10 @@ export async function PATCH(req: Request, { params }: { params: { id: string; fi
       return NextResponse.json(data);
     }
 
+    const atomic=await admin.rpc("ll_correct_field",{p_actor:session.userId,p_scan:params.id,p_field:params.fid,p_value:parsed.data.value});
+    if(!atomic.error)return NextResponse.json(atomic.data);
+    if(!["PGRST202","42883"].includes(atomic.error.code))return NextResponse.json({error:"Could not save this correction. Refresh and retry."},{status:503});
+
     const { data, error } = await admin
       .from("extracted_fields")
       .update({ value: parsed.data.value })

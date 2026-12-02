@@ -1,26 +1,39 @@
-# LabelLens: Phase 1
+# LabelLens
 
-Foundation + live scan loop (stub extraction; real Gemini OCR arrives in Phase 2).
+Food-label capture, review, nutrition intelligence and manufacturer/inspector workflows.
 
-## Setup
-```bash
-# 1. Install dependencies (installs the packages listed in package.json)
-npm install
+The existing Gemini online pipeline, RapidOCR browser-offline pipeline, Supabase
+connections, demo personas and role portals are preserved. The upgrade adds
+customer complaints, published manufacturer references, exact batch dispatches,
+inspector investigations, recovery and accessibility improvements.
 
-# 2. Copy the env template and fill in your Supabase URL, anon key, service-role key and demo passwords
-cp .env.example .env.local
+See [the upgrade and setup guide](docs/UPGRADE_GUIDE.md) for migration order,
+environment configuration, role workflows and verification limits.
+
+## Start
+
+```text
+npm ci
+npm run setup:check
+npm run seed
+npm run dev
 ```
-3. In the Supabase dashboard, open **SQL Editor** and run `supabase/migrations/0001_init.sql`.
-4. Create the three demo accounts:
-```bash
-# Loads .env.local into the shell, then creates customer/manufacturer/inspector users with roles
-set -a; source .env.local; set +a; npm run seed
+
+Configure `.env.local` from `.env.example` and apply migrations 0001–0008 before
+using the added workspaces. Existing installations already on 0003 apply only
+0004–0008. No new production environment variables are required.
+
+## Verify
+
+```text
+npm run typecheck
+npm run lint
+npm test
+npm run test:schema
+npm run build
+npm run e2e:smoke
 ```
-5. Run the app: `npm run dev` (also reachable from phones on the same Wi-Fi at `http://<laptop-ip>:3000`).
-   Phone cameras need HTTPS: deploy (e.g. Vercel) or use an HTTPS tunnel; plain HTTP falls back to the photo picker.
 
-## Checks
-`npm run typecheck` · `npm test` · `npm run build` · `npm run e2e` (needs Supabase + seeded users + `SEED_*` env vars)
-
-## Demo logins
-customer@labellens.test, manufacturer@labellens.test, inspector@labellens.test (passwords = your `SEED_*` values).
+The browser smoke tests use mocked API responses; the SQL tests run in memory.
+Authenticated hosted Supabase/Storage/Realtime and Gemini journeys additionally
+need configured credentials. `npm run e2e` retains the live synchronization test.

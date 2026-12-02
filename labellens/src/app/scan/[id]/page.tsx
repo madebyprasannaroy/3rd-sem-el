@@ -1,4 +1,5 @@
 // Scan page (server part): loads the scan, its fields and signed photo URLs, then renders the enhanced live view.
+import AccountScope from "@/components/ui/AccountScope";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getSession } from "@/lib/auth";
@@ -89,6 +90,7 @@ export default async function ScanPage({ params }: { params: { id: string } }) {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
+      <AccountScope userId={session.userId} />
       <DemoRoleSwitcher currentRole={session.role} isDemo={session.isDemo} />
       <Navbar role={session.role} userEmail={session.email} />
 
@@ -107,6 +109,7 @@ export default async function ScanPage({ params }: { params: { id: string } }) {
         </div>
 
         <ScanView
+          userId={session.userId}
           scanId={scan.id}
           role={session.role}
           initialTitle={scan.title}

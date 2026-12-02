@@ -3,6 +3,7 @@
 import { Sparkles, Info, Coffee, Droplet, HeartCrack, CheckCircle } from "lucide-react";
 
 interface PlainLanguageNutritionProps {
+  basisLabel?: string;
   sugarGrams?: number | null;
   sodiumMg?: number | null;
   saturatedFatGrams?: number | null;
@@ -11,6 +12,7 @@ interface PlainLanguageNutritionProps {
 }
 
 export default function PlainLanguageNutrition({
+  basisLabel,
   sugarGrams,
   sodiumMg,
   saturatedFatGrams,
@@ -35,7 +37,7 @@ export default function PlainLanguageNutrition({
           </div>
         </div>
         <span className="text-[11px] px-2 py-0.5 rounded-full font-medium bg-slate-200 text-slate-700">
-          Per {servingGrams}g portion
+          {basisLabel ?? `Per ${servingGrams}g portion`}
         </span>
       </div>
 

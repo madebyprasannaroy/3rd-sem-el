@@ -1,3 +1,5 @@
+import nextEnv from "@next/env";
+nextEnv.loadEnvConfig(process.cwd());
 // Seed script: creates the three demo accounts (customer, manufacturer, inspector) and assigns roles using the service-role key.
 // Run once after applying the migration:  npm run seed   (reads keys from .env.local via your shell environment)
 import { createClient } from "@supabase/supabase-js";

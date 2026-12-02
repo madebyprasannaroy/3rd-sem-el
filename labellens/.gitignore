@@ -6,3 +6,9 @@ node_modules
 *.tsbuildinfo
 test-results
 playwright-report
+
+# Local validation artifacts
+.browser-tmp/
+test-results/
+playwright-report/
+tsconfig.tsbuildinfo

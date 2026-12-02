@@ -20,8 +20,8 @@ export default async function InspectorPortalPage() {
   const scans = await loadRolePortalScans(session);
 
   return (
-    <PortalShell role="inspector" userEmail={session.email} isDemo={session.isDemo}>
-      <InspectorDashboard initialScans={scans} />
+    <PortalShell userId={session.userId} role="inspector" userEmail={session.email} isDemo={session.isDemo}>
+      <InspectorDashboard initialScans={scans} userId={session.userId} />
     </PortalShell>
   );
 }

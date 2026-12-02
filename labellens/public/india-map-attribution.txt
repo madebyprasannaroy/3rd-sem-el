@@ -1,0 +1,7 @@
+India ADM1 vector paths derived from geoBoundaries IND-ADM1-93758946, DataMeet India community.
+Source: https://www.geoboundaries.org/api/current/gbOpen/IND/ADM1/
+Data source: https://projects.datameet.org/maps/states/
+Licence: Creative Commons Attribution 2.5 India
+https://creativecommons.org/licenses/by/2.5/in/
+Changes: equirectangular projection, geometry simplification, coordinate rounding and state-name normalization for UI visualization.
+The visualization is generalized and is not an authoritative boundary survey.

@@ -6,6 +6,7 @@ import EnhancedScanView, { type Field, type Photo } from "./scan/EnhancedScanVie
 export type { Field, Photo };
 
 export default function ScanView(props: {
+  userId?: string;
   scanId: string;
   role?: Role;
   initialTitle?: string | null;

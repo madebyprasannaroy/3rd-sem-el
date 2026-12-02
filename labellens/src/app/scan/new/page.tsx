@@ -12,6 +12,7 @@ export default async function NewScanPage() {
 
   return (
     <NewScanClient
+      userId={session.userId}
       role={session.role}
       userEmail={session.email}
       isDemo={session.isDemo}

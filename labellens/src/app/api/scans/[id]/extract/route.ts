@@ -1,3 +1,4 @@
+import { persistExtractedFields, missingUpgrade } from "@/lib/scanPersistence";
 // POST /api/scans/:id/extract: multimodal extraction across all uploaded panels using Gemini Vision API.
 import { NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
@@ -42,6 +43,8 @@ export async function POST(_req: Request, { params }: { params: { id: string } }
       // Allow re-extraction if already processing or reviewed
     }
 
+    const { data: claim, error: claimError } = await admin.from("scans").update({status:"processing",processing_started_at:new Date().toISOString()}).eq("id",params.id).eq("status",scan.status).or(`processing_started_at.is.null,processing_started_at.lt.${new Date(Date.now()-300000).toISOString()}`).select("id").maybeSingle();
+    if (!missingUpgrade(claimError) && (claimError || !claim)) return NextResponse.json({error:"Extraction is already in progress. Refresh before retrying."},{status:409});
     const { error: procErr } = await admin
       .from("scans")
       .update({ status: "processing" })
@@ -98,18 +101,11 @@ export async function POST(_req: Request, { params }: { params: { id: string } }
           confidence: f.confidence,
           status: f.status,
           source_asset_id: matchingAsset?.id || null,
+          bounding_box: f.bounding_box ?? null,
         };
       });
 
-      const { error: delErr } = await admin
-        .from("extracted_fields")
-        .delete()
-        .eq("scan_id", params.id);
-      if (delErr) {
-        throw new Error(`Failed clearing prior extracted fields: ${delErr.message}`);
-      }
-
-      const { error: insErr } = await admin.from("extracted_fields").insert(rows);
+      const { error: insErr } = await persistExtractedFields(admin,session.userId,params.id,rows,{provider:"online_gemini",model:extraction.model,latencyMs:extraction.latencyMs,detected_panels:result.detected_panels});
       if (insErr) {
         throw new Error(`Failed saving extracted fields: ${insErr.message}`);
       }

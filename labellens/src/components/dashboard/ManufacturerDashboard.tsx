@@ -1,4 +1,5 @@
 "use client";
+import { scanCacheKey, scanListKey } from "@/lib/localScanCache";
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
@@ -22,15 +23,16 @@ import {
   type FieldInput,
 } from "@/core/rules/legalMetrologyOffline";
 import StateAllocationManager from "./StateAllocationManager";
+import ManufacturerTerminal from "@/components/manufacturer/ManufacturerTerminal";
 
-export default function ManufacturerDashboard({ initialScans }: { initialScans: ScanRow[] }) {
+export default function ManufacturerDashboard({ initialScans, userId }: { initialScans: ScanRow[]; userId: string }) {
   const [draftScans, setDraftScans] = useState<ScanRow[]>(() =>
     filterScansForRole(initialScans, "manufacturer")
   );
   const [selectedDraftId, setSelectedDraftId] = useState<string>(
     filterScansForRole(initialScans, "manufacturer")[0]?.id || ""
   );
-  const [activeTab, setActiveTab] = useState<"compliance" | "geo_allocations">("compliance");
+  const [activeTab, setActiveTab] = useState<"compliance" | "geo_allocations" | "registry">("compliance");
   const [reportModalOpen, setReportModalOpen] = useState(false);
   const [loadingChecklist, setLoadingChecklist] = useState(false);
   const [report, setReport] = useState<LegalMetrologyReport | null>(null);
@@ -39,7 +41,7 @@ export default function ManufacturerDashboard({ initialScans }: { initialScans: 
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
-      const raw = localStorage.getItem("labellens_scan_list");
+      const raw = localStorage.getItem(scanListKey());
       if (!raw) return;
       const parsed = JSON.parse(raw);
       if (!Array.isArray(parsed)) return;
@@ -88,7 +90,7 @@ export default function ManufacturerDashboard({ initialScans }: { initialScans: 
 
       if (typeof window !== "undefined") {
         try {
-          const raw = localStorage.getItem(`labellens_scan_${selectedDraft.id}`);
+          const raw = localStorage.getItem(scanCacheKey(selectedDraft.id));
           if (raw) {
             const parsed = JSON.parse(raw);
             if (Array.isArray(parsed?.extraction?.fields)) {
@@ -169,7 +171,8 @@ export default function ManufacturerDashboard({ initialScans }: { initialScans: 
       </div>
 
       {/* View Switcher Tabs (Light Mode) */}
-      <div className="flex border-b border-slate-200 gap-4">
+      <div className="flex flex-wrap border-b border-slate-200 gap-4">
+        <button className={`pb-3 px-1 text-sm font-bold border-b-2 ${activeTab === "registry" ? "border-emerald-600 text-emerald-700" : "border-transparent text-slate-500"}`} onClick={() => setActiveTab("registry")}>Master catalog & batch dispatch</button>
         <button
           onClick={() => setActiveTab("compliance")}
           className={`pb-3 px-1 text-xs sm:text-sm font-bold flex items-center gap-2 border-b-2 transition-all ${
@@ -199,7 +202,7 @@ export default function ManufacturerDashboard({ initialScans }: { initialScans: 
       </div>
 
       {/* Tab Content */}
-      {activeTab === "geo_allocations" ? (
+      {activeTab === "registry" ? <div className="ll-workspace"><ManufacturerTerminal userId={userId} initial={{products:[],batches:[],events:[]}} /></div> : activeTab === "geo_allocations" ? (
         <StateAllocationManager />
       ) : (
         <>
