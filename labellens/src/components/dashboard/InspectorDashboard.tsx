@@ -407,7 +407,7 @@ export default function InspectorDashboard({ initialScans, userId }: { initialSc
                     <td className="p-3 text-slate-800 font-sans text-xs">
                       {JSON.stringify(evt.detail)}
                     </td>
-                    <td className="p-3 text-slate-500">
+                    <td className="p-3 text-slate-500" suppressHydrationWarning>
                       {new Date(evt.created_at).toLocaleTimeString([], {
                         hour: "2-digit",
                         minute: "2-digit",

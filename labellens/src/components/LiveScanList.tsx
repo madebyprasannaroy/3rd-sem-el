@@ -90,7 +90,7 @@ export default function LiveScanList({ initial, showOwner }: { initial: ScanRow[
                   {s.scan_type === "draft_label" ? "Draft label (Pre-press)" : "Pack Scan (Commercial)"}
                 </span>
                 <span>•</span>
-                <span className="flex items-center gap-1">
+                <span className="flex items-center gap-1" suppressHydrationWarning>
                   <Clock className="w-3 h-3" />
                   {new Date(s.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
                 </span>

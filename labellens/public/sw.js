@@ -2,7 +2,7 @@
 // Caches self-hosted RapidOCR ONNX models, ORT WASM runtimes, manifest, icon, and visited pages
 // so offline inspector workflows work reliably even on cold page loads.
 
-const CACHE_NAME = "labellens-offline-v6";
+const CACHE_NAME = "labellens-offline-v7";
 
 const SESSION_CACHE="labellens-session-v1";
 async function activeOwner(){const cache=await caches.open(SESSION_CACHE);const record=await cache.match(new URL("/__ll_account",self.location.origin).href);return record?(await record.json()).ownerId:null;}
@@ -62,7 +62,30 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith("/api/")) return;
 
-  // Cache-first for local RapidOCR ONNX models, ORT WASM, manifest, icon, and immutable Next static bundles
+  // Network-first (with cache fallback for offline) on Next.js static bundles in dev/localhost
+  // so git pulls / HMR never hydrate new SSR HTML with stale cached dev chunks.
+  if (url.pathname.startsWith("/_next/static/")) {
+    const isDevHost =
+      self.location.hostname === "localhost" ||
+      self.location.hostname === "127.0.0.1" ||
+      self.location.hostname === "0.0.0.0";
+    if (isDevHost) {
+      event.respondWith(
+        fetch(request)
+          .then((res) => {
+            if (res && res.ok && !res.redirected) {
+              const copy = res.clone();
+              caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+            }
+            return res;
+          })
+          .catch(() => caches.match(request))
+      );
+      return;
+    }
+  }
+
+  // Cache-first for local RapidOCR ONNX models, ORT WASM, manifest, icon, and immutable prod Next static bundles
   if (
     url.pathname.startsWith("/rapidocr/") ||
     url.pathname.startsWith("/ort/") ||
