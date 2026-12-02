@@ -1,8 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { extractFieldsFromText } from "./tesseractOffline";
 
-describe("extractFieldsFromText (Indian packaged food label OCR parser)", () => {
-  it("extracts statutory, nutrition, batch, USP, and customer care fields from Lay's style OCR output", () => {
+describe("extractFieldsFromText (universal Indian packaged food label OCR parser)", () => {
+  it("extracts statutory, nutrition, batch, USP, and customer care fields from multi-panel snack OCR output", () => {
     const sampleOcr = `
 --- FRONT ---
 LAY'S AMERICAN STYLE CREAM & ONION
@@ -64,6 +64,42 @@ Sodium 643 mg
     expect(byKey.get("sodium_mg")?.value).toBe("643");
   });
 
+  it("extracts cleanly on arbitrary biscuit/cookie pack layouts without brand hardcoding", () => {
+    const biscuitOcr = `
+--- FRONT ---
+BRITANNIA
+Good Day Butter Cookies
+SUPER SAVER PACK
+NET WT: 1 kg (200 g x 5 Units)
+
+--- DECLARATION ---
+Mfg. by: BRITANNIA INDUSTRIES LTD., Bengaluru - 560017
+FSSAI Lic. No. 10015043001129
+MRP ₹ 180.00 (Inclusive of all taxes)
+BATCH NO.: S7MD26K
+PACKED ON: 24/08/26
+USE BY: 23/12/26
+
+--- NUTRITION ---
+NUTRITIONAL INFORMATION
+NO. OF SERVES PER PACK: 2
+Energy 490 kcal % RDA 4.36
+Protein 7.2 g % RDA 2
+`;
+    const result = extractFieldsFromText(biscuitOcr, 88);
+    const byKey = new Map(result.fields.map((f) => [f.key, f]));
+
+    expect(byKey.get("brand")?.value).toBe("Britannia");
+    expect(byKey.get("product_name")?.value).toContain("Britannia");
+    expect(byKey.get("product_name")?.value).toContain("Good Day Butter Cookies");
+    expect(byKey.get("net_quantity")?.value).toBe("1 kg");
+    expect(byKey.get("fssai_license")?.value).toBe("10015043001129");
+    expect(byKey.get("mrp")?.value).toBe("₹180.00 (incl. of all taxes)");
+    expect(byKey.get("batch_number")?.value).toBe("S7MD26K");
+    expect(byKey.get("date_of_manufacture")?.value).toBe("24/08/26");
+    expect(byKey.get("best_before")?.value).toBe("23/12/26");
+  });
+
   it("does not misread Added Sugars as Total Sugars and handles kcal vs kJ cleanly", () => {
     const ocrText = `
 --- NUTRITION ---
@@ -96,18 +132,17 @@ GURUGRAM - 122002
     expect(result.reviewFlags).toContain("fssai_license");
   });
 
-  it("rejects FINEST POTATOES, PepsiCo A A pe Ekg 04, and PROPRIETARY FOOD: Potato Fritters as product_name", () => {
+  it("rejects promo slogans, garbled fragments, and PROPRIETARY FOOD descriptor as product_name", () => {
     const noisyFrontAndBack = `
 --- FRONT ---
-PepsiCo A A pe Ekg 04
+Company A A pe Ekg 04
 ! FINEST POTATOES " |
 Lay's
 American Style Cream & Onion
 
 --- DECLARATION ---
 PROPRIETARY FOOD: Potato Fritters
-Mfg. by PEPSICO INDIA HOLDINGS PVT. LTD.
-Visit facebook.com/laysindia
+Mfg. by ACME FOODS PVT. LTD.
 `;
     const result = extractFieldsFromText(noisyFrontAndBack, 75);
     const byKey = new Map(result.fields.map((f) => [f.key, f]));
@@ -115,7 +150,7 @@ Visit facebook.com/laysindia
     expect(byKey.get("brand")?.value).toBe("Lay's");
     expect(byKey.get("product_name")?.value).toContain("Lay's");
     expect(byKey.get("product_name")?.value).toContain("American Style Cream & Onion");
-    expect(byKey.get("product_name")?.value).not.toMatch(/PepsiCo A A pe Ekg/i);
+    expect(byKey.get("product_name")?.value).not.toMatch(/Company A A pe Ekg/i);
     expect(byKey.get("product_name")?.value).not.toMatch(/FINEST POTATOES/i);
     expect(byKey.get("product_name")?.value).not.toMatch(/Potato Fritters/i);
     expect(byKey.get("category")?.value).toBe("Potato Fritters");

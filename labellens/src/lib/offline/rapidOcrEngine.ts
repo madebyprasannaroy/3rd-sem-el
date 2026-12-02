@@ -1,10 +1,9 @@
 /**
- * offlineOcrEngine.ts — Non-Blocking Web Worker Orchestrator for Offline Scene-Text OCR
+ * rapidOcrEngine.ts — Non-Blocking Web Worker Orchestrator for Pure RapidOCR ONNX
  *
- * Manages a persistent singleton Web Worker (`offlineOcr.worker.ts`) running PaddleOCR PP-OCRv5
+ * Manages a persistent singleton Web Worker (`rapidOcr.worker.ts`) running RapidOCR PP-OCRv4
  * ONNX models (WebGPU -> SIMD WASM) off the main React thread with zero-copy ArrayBuffer transfers
- * and structured live progress streaming. Automatically falls back to local Tesseract.js worker
- * if an older browser lacks OffscreenCanvas / Web Worker ONNX support.
+ * and structured live progress streaming. Zero Tesseract or legacy wrapper dependencies.
  */
 
 import { normalizePanelForDb } from "@/core/uploadValidation";
@@ -14,17 +13,17 @@ import type {
   WorkerOcrPanelInput,
   WorkerOcrPanelOutput,
   WorkerOutboundMessage,
-} from "./offlineOcr.worker";
+} from "./rapidOcr.worker";
 
 export interface OfflineOcrProgress {
-  stage: OfflineWorkerProgressStage | "fallback_tesseract";
+  stage: OfflineWorkerProgressStage;
   panel?: string;
   percent: number;
   message: string;
 }
 
 export interface OfflineEngineRunResult {
-  engine: "paddle_onnx" | "tesseract_fallback";
+  engine: "rapidocr_onnx";
   provider: string;
   panels: WorkerOcrPanelOutput[];
   processingTimeMs: number;
@@ -45,9 +44,7 @@ function supportsOnnxWorker(): boolean {
 
 function getOrCreateWorker(): Worker {
   if (workerSingleton) return workerSingleton;
-  // Omit `{ type: "module" }` so Next.js/Webpack classic worker chunks (`_N_E = ...`)
-  // execute cleanly without strict-mode ReferenceError while still supporting dynamic `import()`.
-  workerSingleton = new Worker(new URL("./offlineOcr.worker.ts", import.meta.url));
+  workerSingleton = new Worker(new URL("./rapidOcr.worker.ts", import.meta.url));
   return workerSingleton;
 }
 
@@ -62,7 +59,7 @@ export function terminateOfflineOcrWorker(): void {
 }
 
 /**
- * Lazily warms up the singleton PaddleOCR ONNX worker (safe to call when offline).
+ * Lazily warms up the singleton RapidOCR ONNX worker (safe to call when offline).
  * Never throws; returns false if worker/ONNX is unavailable so caller stays unblocked.
  */
 export async function prewarmOfflineOcrWorker(): Promise<boolean> {
@@ -127,9 +124,9 @@ async function dataUrlToBuffer(dataUrl: string): Promise<{ buffer: ArrayBuffer; 
 }
 
 /**
- * Runs scene-text PaddleOCR PP-OCRv5 inside the dedicated Web Worker with zero main-thread blocking.
+ * Runs pure RapidOCR PP-OCRv4 ONNX inside the dedicated Web Worker with zero main-thread blocking.
  */
-export async function runPaddleOnnxInWorker(
+export async function runRapidOcrInWorker(
   images: { panel: string; dataUrl: string }[],
   onProgress?: (progress: OfflineOcrProgress) => void
 ): Promise<OfflineEngineRunResult> {
@@ -140,7 +137,7 @@ export async function runPaddleOnnxInWorker(
   onProgress?.({
     stage: "initializing_models",
     percent: 4,
-    message: "Initializing local AI OCR...",
+    message: "Initializing local RapidOCR ONNX...",
   });
 
   const panelInputs: WorkerOcrPanelInput[] = [];
@@ -190,7 +187,7 @@ export async function runPaddleOnnxInWorker(
       if (data.type === "result") {
         cleanup();
         resolve({
-          engine: "paddle_onnx",
+          engine: "rapidocr_onnx",
           provider: data.provider,
           panels: data.panels,
           processingTimeMs: data.processingTimeMs,
@@ -207,7 +204,7 @@ export async function runPaddleOnnxInWorker(
     const onError = (err: ErrorEvent) => {
       cleanup();
       terminateOfflineOcrWorker();
-      reject(new Error(err.message || "Offline OCR Web Worker crashed"));
+      reject(new Error(err.message || "RapidOCR Web Worker crashed"));
     };
 
     worker.addEventListener("message", onMessage);

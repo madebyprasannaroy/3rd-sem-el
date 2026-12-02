@@ -1,11 +1,13 @@
 /**
- * setup-offline-ocr-models.ts
+ * setup-rapidocr.ts
  *
- * Downloads and bundles self-hosted PaddleOCR PP-OCRv5 mobile ONNX models
- * and ONNX Runtime Web WASM runtime files into public/ocr-models/ and public/ort/
- * so offline OCR runs with ZERO external CDN/network fetches.
+ * Downloads and bundles official Apache-2.0 RapidOCR PP-OCRv4 ONNX models
+ * (ch_PP-OCRv4_det_infer.onnx, ch_ppocr_mobile_v2.0_cls_infer.onnx,
+ * en_PP-OCRv4_rec_infer.onnx, en_dict.txt) into public/rapidocr/
+ * and ONNX Runtime Web WASM/MJS files into public/ort/
+ * so offline OCR runs 100% locally with ZERO network/CDN calls.
  *
- * Run: npx tsx scripts/setup-offline-ocr-models.ts [--force]
+ * Run: npx tsx scripts/setup-rapidocr.ts [--force]
  */
 
 import { cpSync, existsSync, mkdirSync, statSync, writeFileSync } from "fs";
@@ -15,53 +17,69 @@ import { fileURLToPath } from "url";
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = join(ROOT, "..");
 
-const PUBLIC_MODELS = join(PROJECT_ROOT, "public", "ocr-models");
+const PUBLIC_RAPIDOCR = join(PROJECT_ROOT, "public", "rapidocr");
 const PUBLIC_ORT = join(PROJECT_ROOT, "public", "ort");
 
 const FORCE = process.argv.includes("--force");
 
-mkdirSync(PUBLIC_MODELS, { recursive: true });
+mkdirSync(PUBLIC_RAPIDOCR, { recursive: true });
 mkdirSync(PUBLIC_ORT, { recursive: true });
 
 interface RemoteModelAsset {
   filename: string;
-  url: string;
-  fallbackUrl?: string;
+  urls: string[];
   minBytes: number;
 }
 
 const MODEL_ASSETS: RemoteModelAsset[] = [
   {
-    filename: "det.onnx",
-    url: "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx/resolve/main/inference.onnx",
-    fallbackUrl: "https://huggingface.co/monkt/paddleocr-onnx/resolve/main/detection/v3/det.onnx",
-    minBytes: 1_000_000,
+    filename: "ch_PP-OCRv4_det_infer.onnx",
+    urls: [
+      "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx",
+      "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv4/det/ch_PP-OCRv4_det_mobile.onnx",
+    ],
+    minBytes: 3_000_000,
   },
   {
-    filename: "rec.onnx",
-    url: "https://huggingface.co/PaddlePaddle/en_PP-OCRv5_mobile_rec_onnx/resolve/main/inference.onnx",
-    fallbackUrl: "https://huggingface.co/monkt/paddleocr-onnx/resolve/main/languages/english/rec.onnx",
-    minBytes: 1_000_000,
+    filename: "ch_ppocr_mobile_v2.0_cls_infer.onnx",
+    urls: [
+      "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv1/ch_ppocr_mobile_v2.0_cls_infer.onnx",
+      "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv4/cls/ch_ppocr_mobile_v2.0_cls_mobile.onnx",
+    ],
+    minBytes: 400_000,
   },
   {
-    filename: "dict.txt",
-    url: "https://huggingface.co/monkt/paddleocr-onnx/raw/main/languages/english/dict.txt",
-    minBytes: 500,
+    filename: "en_PP-OCRv4_rec_infer.onnx",
+    urls: [
+      "https://huggingface.co/cycloneboy/en_PP-OCRv4_rec_infer/resolve/main/model.onnx",
+      "https://huggingface.co/tobiichioriguchi/en_PP-OCRv4_mobile_rec_onnx/resolve/main/inference.onnx",
+      "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv4/rec/en_PP-OCRv4_rec_mobile.onnx",
+    ],
+    minBytes: 5_000_000,
+  },
+  {
+    filename: "en_dict.txt",
+    urls: [
+      "https://huggingface.co/cycloneboy/en_PP-OCRv4_rec_infer/raw/main/en_dict.txt",
+      "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/paddle/PP-OCRv4/rec/en_PP-OCRv4_rec_mobile/en_dict.txt",
+    ],
+    minBytes: 150,
   },
 ];
 
 async function downloadAsset(asset: RemoteModelAsset): Promise<void> {
-  const dest = join(PUBLIC_MODELS, asset.filename);
+  const dest = join(PUBLIC_RAPIDOCR, asset.filename);
   if (!FORCE && existsSync(dest) && statSync(dest).size >= asset.minBytes) {
-    const sizeMb = (statSync(dest).size / (1024 * 1024)).toFixed(2);
-    console.log(`⏭️  Already bundled ${asset.filename} (${sizeMb} MB)`);
+    const sizeLabel =
+      statSync(dest).size >= 1024 * 1024
+        ? `${(statSync(dest).size / (1024 * 1024)).toFixed(2)} MB`
+        : `${(statSync(dest).size / 1024).toFixed(1)} KB`;
+    console.log(`⏭️  Already bundled ${asset.filename} (${sizeLabel})`);
     return;
   }
 
-  const urls = asset.fallbackUrl ? [asset.url, asset.fallbackUrl] : [asset.url];
   let lastErr: Error | null = null;
-
-  for (const url of urls) {
+  for (const url of asset.urls) {
     try {
       console.log(`⬇️  Downloading ${asset.filename} from ${url} ...`);
       const res = await fetch(url, { redirect: "follow" });
@@ -77,7 +95,7 @@ async function downloadAsset(asset: RemoteModelAsset): Promise<void> {
         buf.length >= 1024 * 1024
           ? `${(buf.length / (1024 * 1024)).toFixed(2)} MB`
           : `${(buf.length / 1024).toFixed(1)} KB`;
-      console.log(`✅ Saved public/ocr-models/${asset.filename} (${sizeLabel})`);
+      console.log(`✅ Saved public/rapidocr/${asset.filename} (${sizeLabel})`);
       return;
     } catch (err) {
       lastErr = err as Error;
@@ -119,16 +137,16 @@ function copyOrtAssets(): void {
 }
 
 async function main() {
-  console.log("🚀 Setting up self-hosted PaddleOCR PP-OCRv5 ONNX & ORT assets...\n");
+  console.log("🚀 Setting up self-hosted RapidOCR ONNX (PP-OCRv4) & ORT assets...\n");
   for (const asset of MODEL_ASSETS) {
     await downloadAsset(asset);
   }
   console.log("");
   copyOrtAssets();
-  console.log("\n🏁 Offline PaddleOCR ONNX setup complete!");
+  console.log("\n🏁 Offline RapidOCR ONNX setup complete!");
 }
 
 main().catch((err) => {
-  console.error("❌ setup-offline-ocr-models failed:", err);
+  console.error("❌ setup-rapidocr failed:", err);
   process.exit(1);
 });

@@ -1,24 +1,25 @@
 /// <reference lib="webworker" />
 /**
- * offlineOcr.worker.ts — Dedicated Web Worker for Scene-Text PaddleOCR ONNX Inference
+ * rapidOcr.worker.ts — Dedicated Web Worker for RapidOCR PP-OCRv4 ONNX Inference
  *
- * Runs ALL heavy image decoding (createImageBitmap), OffscreenCanvas preprocessing,
- * histogram/inkjet contrast enhancement, DBNet++ text detection, vertical strip rectification,
- * and CTC text recognition strictly off the main React UI thread.
+ * Runs ALL image decoding (createImageBitmap), OffscreenCanvas preprocessing,
+ * dot-matrix morphological bridging, DBNet++ text detection, 0°/180° cls,
+ * 90°/270° rotated strip recovery, and CTC recognition off the main React UI thread.
  */
 
 import type * as OrtTypes from "onnxruntime-web";
 import {
-  buildPaddleCharTable,
+  buildRapidCharTable,
   enhanceContrastInPlace,
-} from "./paddlePostProcess";
+  enhanceDotMatrixInPlace,
+} from "./rapidOcrPostProcess";
 import {
-  runPaddleOcrOnRaster,
+  runRapidOcrOnRaster,
   type CropRequest,
   type DetectedSpatialLine,
   type ImageRasterAdapter,
   type RasterBuffer,
-} from "./paddleOnnxCore";
+} from "./rapidOcrCore";
 
 export type OfflineWorkerProgressStage =
   | "initializing_models"
@@ -71,6 +72,7 @@ export type WorkerOutboundMessage =
 interface LoadedModels {
   ort: typeof OrtTypes;
   detSession: OrtTypes.InferenceSession;
+  clsSession: OrtTypes.InferenceSession;
   recSession: OrtTypes.InferenceSession;
   charTable: string[];
   provider: string;
@@ -84,7 +86,7 @@ async function getOrt(): Promise<typeof OrtTypes> {
   const runtimeUrl = new URL("/ort/ort.all.min.mjs", self.location.origin).href;
   const mod = (await import(/* webpackIgnore: true */ runtimeUrl)) as typeof OrtTypes;
   mod.env.wasm.wasmPaths = new URL("/ort/", self.location.origin).href;
-  mod.env.wasm.numThreads = 1; // Safe without COOP/COEP headers while preserving SIMD speed
+  mod.env.wasm.numThreads = 1;
   mod.env.wasm.simd = true;
   cachedOrt = mod;
   return mod;
@@ -93,7 +95,7 @@ async function getOrt(): Promise<typeof OrtTypes> {
 async function fetchLocalAssetArrayBuffer(url: string): Promise<ArrayBuffer> {
   const res = await fetch(url, { cache: "force-cache" });
   if (!res.ok) {
-    throw new Error(`Failed to fetch local OCR asset ${url}: HTTP ${res.status}`);
+    throw new Error(`Failed to fetch local RapidOCR asset ${url}: HTTP ${res.status}`);
   }
   return res.arrayBuffer();
 }
@@ -101,7 +103,7 @@ async function fetchLocalAssetArrayBuffer(url: string): Promise<ArrayBuffer> {
 async function fetchLocalAssetText(url: string): Promise<string> {
   const res = await fetch(url, { cache: "force-cache" });
   if (!res.ok) {
-    throw new Error(`Failed to fetch local OCR dict ${url}: HTTP ${res.status}`);
+    throw new Error(`Failed to fetch local RapidOCR dict ${url}: HTTP ${res.status}`);
   }
   return res.text();
 }
@@ -112,10 +114,11 @@ async function loadModels(): Promise<LoadedModels> {
   modelPromise = (async () => {
     const ort = await getOrt();
 
-    const [detBytes, recBytes, dictText] = await Promise.all([
-      fetchLocalAssetArrayBuffer("/ocr-models/det.onnx"),
-      fetchLocalAssetArrayBuffer("/ocr-models/rec.onnx"),
-      fetchLocalAssetText("/ocr-models/dict.txt"),
+    const [detBytes, clsBytes, recBytes, dictText] = await Promise.all([
+      fetchLocalAssetArrayBuffer("/rapidocr/ch_PP-OCRv4_det_infer.onnx"),
+      fetchLocalAssetArrayBuffer("/rapidocr/ch_ppocr_mobile_v2.0_cls_infer.onnx"),
+      fetchLocalAssetArrayBuffer("/rapidocr/en_PP-OCRv4_rec_infer.onnx"),
+      fetchLocalAssetText("/rapidocr/en_dict.txt"),
     ]);
 
     const hasWebGpu = typeof (navigator as Navigator & { gpu?: unknown }).gpu !== "undefined";
@@ -127,6 +130,7 @@ async function loadModels(): Promise<LoadedModels> {
       : [{ label: "wasm", eps: ["wasm"] }];
 
     let detSession: OrtTypes.InferenceSession | null = null;
+    let clsSession: OrtTypes.InferenceSession | null = null;
     let recSession: OrtTypes.InferenceSession | null = null;
     let activeProvider = "wasm";
     let lastErr: Error | null = null;
@@ -134,6 +138,10 @@ async function loadModels(): Promise<LoadedModels> {
     for (const candidate of providerCandidates) {
       try {
         detSession = await ort.InferenceSession.create(detBytes, {
+          executionProviders: candidate.eps,
+          graphOptimizationLevel: "all",
+        });
+        clsSession = await ort.InferenceSession.create(clsBytes, {
           executionProviders: candidate.eps,
           graphOptimizationLevel: "all",
         });
@@ -149,19 +157,23 @@ async function loadModels(): Promise<LoadedModels> {
           await detSession?.release();
         } catch {}
         try {
+          await clsSession?.release();
+        } catch {}
+        try {
           await recSession?.release();
         } catch {}
         detSession = null;
+        clsSession = null;
         recSession = null;
       }
     }
 
-    if (!detSession || !recSession) {
-      throw new Error(`ONNX session initialization failed: ${lastErr?.message || "unknown error"}`);
+    if (!detSession || !clsSession || !recSession) {
+      throw new Error(`RapidOCR ONNX initialization failed: ${lastErr?.message || "unknown error"}`);
     }
 
-    const charTable = buildPaddleCharTable(dictText, 438);
-    return { ort, detSession, recSession, charTable, provider: activeProvider };
+    const charTable = buildRapidCharTable(dictText, 97);
+    return { ort, detSession, clsSession, recSession, charTable, provider: activeProvider };
   })().catch((err) => {
     modelPromise = null;
     throw err;
@@ -176,7 +188,6 @@ function createOffscreenBitmapAdapter(bitmap: ImageBitmap): ImageRasterAdapter {
   const origWidth = Math.max(1, bitmap.width);
   const origHeight = Math.max(1, bitmap.height);
 
-  // Reusable scratch OffscreenCanvas to minimize GC churn
   const detCanvas = new OffscreenCanvas(1, 1);
   const recCanvas = new OffscreenCanvas(1, 1);
 
@@ -202,6 +213,27 @@ function createOffscreenBitmapAdapter(bitmap: ImageBitmap): ImageRasterAdapter {
       return { rgba: imgData.data, width: detW, height: detH };
     },
 
+    async renderSubRegion(
+      cropX: number,
+      cropY: number,
+      cropW: number,
+      cropH: number,
+      targetW: number,
+      targetH: number
+    ): Promise<RasterBuffer> {
+      detCanvas.width = targetW;
+      detCanvas.height = targetH;
+      const ctx = detCanvas.getContext("2d", { willReadFrequently: true });
+      if (!ctx) throw new Error("OffscreenCanvas 2D context unavailable");
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, targetW, targetH);
+      ctx.drawImage(bitmap, cropX, cropY, cropW, cropH, 0, 0, targetW, targetH);
+      const imgData = ctx.getImageData(0, 0, targetW, targetH);
+      return { rgba: imgData.data, width: targetW, height: targetH };
+    },
+
     async renderMarginRotated(
       cropX: number,
       cropY: number,
@@ -221,7 +253,6 @@ function createOffscreenBitmapAdapter(bitmap: ImageBitmap): ImageRasterAdapter {
       ctx.clearRect(0, 0, targetDetW, targetDetH);
       ctx.translate(targetDetW / 2, targetDetH / 2);
       ctx.rotate((rotateDeg * Math.PI) / 180);
-      // After ±90° rotation, local horizontal axis spans targetDetH (matching cropW), vertical spans targetDetW (matching cropH)
       ctx.drawImage(
         bitmap,
         cropX,
@@ -236,17 +267,6 @@ function createOffscreenBitmapAdapter(bitmap: ImageBitmap): ImageRasterAdapter {
       ctx.restore();
       const imgData = ctx.getImageData(0, 0, targetDetW, targetDetH);
       return { rgba: imgData.data, width: targetDetW, height: targetDetH };
-    },
-
-    async renderMarginRotated90(
-      cropX: number,
-      cropY: number,
-      cropW: number,
-      cropH: number,
-      targetDetW: number,
-      targetDetH: number
-    ): Promise<RasterBuffer> {
-      return this.renderMarginRotated!(cropX, cropY, cropW, cropH, targetDetW, targetDetH, 90);
     },
 
     async renderRecCrop(req: CropRequest): Promise<{
@@ -280,7 +300,6 @@ function createOffscreenBitmapAdapter(bitmap: ImageBitmap): ImageRasterAdapter {
       ctx.save();
       ctx.translate(contentWidth / 2, targetH / 2);
 
-      // Scale from source crop dimensions to target strip dimensions
       const scaleX = contentWidth / effW;
       const scaleY = targetH / effH;
       ctx.scale(scaleX, scaleY);
@@ -306,7 +325,9 @@ function createOffscreenBitmapAdapter(bitmap: ImageBitmap): ImageRasterAdapter {
       ctx.restore();
 
       const imgData = ctx.getImageData(0, 0, contentWidth, targetH);
-      if (req.contrastMode && req.contrastMode !== "none") {
+      if (req.contrastMode === "dot_matrix") {
+        enhanceDotMatrixInPlace(imgData.data, contentWidth, targetH);
+      } else if (req.contrastMode && req.contrastMode !== "none") {
         enhanceContrastInPlace(imgData.data, contentWidth, targetH, req.contrastMode);
       }
 
@@ -337,7 +358,7 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
         requestId: msg.requestId,
         stage: "initializing_models",
         percent: 5,
-        message: "Warming up local PaddleOCR ONNX engine...",
+        message: "Warming up local RapidOCR ONNX engine...",
       });
       const models = await loadModels();
       postMsg({ type: "ready", requestId: msg.requestId, provider: models.provider });
@@ -359,7 +380,7 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
         requestId: msg.requestId,
         stage: "initializing_models",
         percent: 8,
-        message: "Initializing local AI OCR...",
+        message: "Initializing local RapidOCR ONNX engine...",
       });
 
       const models = await loadModels();
@@ -368,7 +389,9 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
 
       for (let i = 0; i < msg.panels.length; i++) {
         const panelInput = msg.panels[i];
-        const panelLabel = panelInput.panel.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+        const panelLabel = panelInput.panel
+          .replace(/_/g, " ")
+          .replace(/\b\w/g, (c) => c.toUpperCase());
         const basePct = 15 + Math.round((i / totalPanels) * 75);
         const spanPct = Math.round(75 / totalPanels);
 
@@ -388,9 +411,10 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
 
         try {
           const adapter = createOffscreenBitmapAdapter(bitmap);
-          const result = await runPaddleOcrOnRaster({
+          const result = await runRapidOcrOnRaster({
             ort: models.ort,
             detSession: models.detSession,
+            clsSession: models.clsSession,
             recSession: models.recSession,
             charTable: models.charTable,
             adapter,
@@ -398,11 +422,13 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
             dbPanel: panelInput.dbPanel,
             onBoxProgress: (frac) => {
               const stage: OfflineWorkerProgressStage =
-                frac >= 0.78 ? "rectifying_strips" : "reading_panel";
+                frac >= 0.72 ? "rectifying_strips" : "reading_panel";
               const msgText =
-                frac >= 0.78
-                  ? `Reading rotated ${panelLabel} statutory strip...`
-                  : `Reading ${panelLabel} panel...`;
+                frac >= 0.82
+                  ? `Recovering rotated ${panelLabel} statutory strip...`
+                  : frac >= 0.72
+                    ? `Enhancing ${panelLabel} dot-matrix stamp...`
+                    : `Reading ${panelLabel} panel...`;
               postMsg({
                 type: "progress",
                 requestId: msg.requestId,
@@ -447,7 +473,7 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
       postMsg({
         type: "error",
         requestId: msg.requestId,
-        error: (err as Error).message || "Offline PaddleOCR ONNX inference failed",
+        error: (err as Error).message || "Offline RapidOCR ONNX inference failed",
       });
     }
   }

@@ -1,30 +1,21 @@
 // LabelLens India Edition — Offline Service Worker
-// Caches local Tesseract worker, WASM cores, traineddata, manifest, icon, and visited pages
+// Caches self-hosted RapidOCR ONNX models, ORT WASM runtimes, manifest, icon, and visited pages
 // so offline inspector workflows work reliably even on cold page loads.
 
-const CACHE_NAME = "labellens-offline-v4";
+const CACHE_NAME = "labellens-offline-v5";
 
 const PRECACHE_ASSETS = [
   "/manifest.json",
   "/icon.png",
-  "/ocr-models/det.onnx",
-  "/ocr-models/rec.onnx",
-  "/ocr-models/dict.txt",
+  "/rapidocr/ch_PP-OCRv4_det_infer.onnx",
+  "/rapidocr/ch_ppocr_mobile_v2.0_cls_infer.onnx",
+  "/rapidocr/en_PP-OCRv4_rec_infer.onnx",
+  "/rapidocr/en_dict.txt",
   "/ort/ort.all.min.mjs",
   "/ort/ort-wasm-simd-threaded.mjs",
   "/ort/ort-wasm-simd-threaded.wasm",
   "/ort/ort-wasm-simd-threaded.jsep.mjs",
   "/ort/ort-wasm-simd-threaded.jsep.wasm",
-  "/tesseract/worker.min.js",
-  "/tesseract/tesseract-core-simd.wasm.js",
-  "/tesseract/tesseract-core-simd.wasm",
-  "/tesseract/tesseract-core.wasm.js",
-  "/tesseract/tesseract-core.wasm",
-  "/tesseract/tesseract-core-simd-lstm.wasm.js",
-  "/tesseract/tesseract-core-simd-lstm.wasm",
-  "/tesseract/tesseract-core-lstm.wasm.js",
-  "/tesseract/tesseract-core-lstm.wasm",
-  "/tessdata/eng.traineddata.gz",
 ];
 
 self.addEventListener("install", (event) => {
@@ -67,12 +58,10 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith("/api/")) return;
 
-  // Cache-first for local ONNX models, ORT WASM, Tesseract assets, tessdata, manifest, icon, and immutable Next static bundles
+  // Cache-first for local RapidOCR ONNX models, ORT WASM, manifest, icon, and immutable Next static bundles
   if (
-    url.pathname.startsWith("/ocr-models/") ||
+    url.pathname.startsWith("/rapidocr/") ||
     url.pathname.startsWith("/ort/") ||
-    url.pathname.startsWith("/tesseract/") ||
-    url.pathname.startsWith("/tessdata/") ||
     url.pathname.startsWith("/_next/static/") ||
     url.pathname === "/manifest.json" ||
     url.pathname === "/icon.png"
