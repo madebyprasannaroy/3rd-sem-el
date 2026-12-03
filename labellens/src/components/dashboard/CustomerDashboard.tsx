@@ -1,4 +1,5 @@
 "use client";
+import RecallGuard from "@/components/supply-chain/RecallGuard";
 import { scanCacheKey, scanListKey } from "@/lib/localScanCache";
 
 import { useState, useEffect } from "react";
@@ -183,6 +184,7 @@ export default function CustomerDashboard({ initialScans, userId }: CustomerDash
 
   return (
     <div className="space-y-6">
+      <RecallGuard identifier={readEvidence(selectedFields.map((field,index)=>({...field,id:String(index),unit:field.unit??null,confidence:null,status:"uncertain"}))).evidence.batch} customer/>
       {/* Hero Quick-Capture Banner */}
       <div className="bg-gradient-to-br from-emerald-600 via-emerald-700 to-teal-700 rounded-2xl p-6 text-white shadow-md relative overflow-hidden">
         <div className="absolute -right-12 -bottom-12 w-64 h-64 bg-white/10 rounded-full blur-2xl pointer-events-none" />
@@ -192,10 +194,10 @@ export default function CustomerDashboard({ initialScans, userId }: CustomerDash
             <span>Consumer Portal • Nutrition &amp; Pack Summary</span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
-            Understand Any Indian Food Pack in Seconds
+            Customer Label Verification
           </h1>
           <p className="text-emerald-50/90 text-sm mt-2 leading-relaxed">
-            Snap photos of your product pack to translate sugar into teaspoons, separate elemental sodium from table salt, review ingredients &amp; allergens, and compare with UK/EU benchmarks.
+            Upload label images to review declarations and nutrition.
           </p>
 
           <div className="mt-5 flex flex-wrap items-center gap-3">

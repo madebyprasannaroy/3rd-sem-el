@@ -21,7 +21,7 @@ export default async function ConsumerPortalPage() {
 
   return (
     <PortalShell userId={session.userId} role="customer" userEmail={session.email} isDemo={session.isDemo}>
-      <CustomerDashboard initialScans={scans} userId={session.userId} />
+      <CustomerDashboard initialScans={scans} userId={session.userId} isDemo={session.isDemo} />
     </PortalShell>
   );
 }

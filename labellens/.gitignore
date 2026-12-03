@@ -12,3 +12,4 @@ playwright-report
 test-results/
 playwright-report/
 tsconfig.tsbuildinfo
+.env*.local

@@ -88,14 +88,14 @@ export default function LoginPage() {
           </div>
           <div className="flex items-center justify-center gap-2">
             <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
-              LabelLens
+              LabelLens Sign In
             </h1>
             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
               <span>🇮🇳</span> India Edition
             </span>
           </div>
           <p className="text-xs sm:text-sm text-slate-600 max-w-xs mx-auto">
-            AI Food Label Intelligence & Packaging Compliance (FSSAI & Legal Metrology)
+            Enter your account email and password.
           </p>
         </div>
 

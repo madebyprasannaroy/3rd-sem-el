@@ -21,7 +21,7 @@ export default async function ManufacturerPortalPage() {
 
   return (
     <PortalShell userId={session.userId} role="manufacturer" userEmail={session.email} isDemo={session.isDemo}>
-      <ManufacturerDashboard initialScans={scans} userId={session.userId} />
+      <ManufacturerDashboard initialScans={scans} userId={session.userId} isDemo={session.isDemo} />
     </PortalShell>
   );
 }

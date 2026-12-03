@@ -640,10 +640,10 @@ export default function NewScanClient({
             </h1>
             <p className="text-xs sm:text-sm text-slate-600 mt-1.5 max-w-2xl leading-relaxed">
               {scanType === "draft_label"
-                ? "Upload flat pre-press digital artwork, packaging mechanicals, or proofs for preliminary Legal Metrology & FSSAI checklist checks before production."
+                ? "Upload artwork images to check label declarations."
                 : role === "customer"
-                  ? "Snap clear photos of your food pack to get plain-language sugar & salt breakdowns, ingredient summaries, and international benchmarks."
-                  : "Snap clear photos of package panels to extract statutory declarations and evaluate deterministic Legal Metrology rules."}
+                  ? "Upload clear photos of the product label panels."
+                  : "Upload package panel images to check statutory declarations."}
             </p>
 
             {/* Mode Toggle Buttons (uses currentColor on icons) */}

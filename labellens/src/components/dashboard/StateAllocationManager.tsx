@@ -350,7 +350,7 @@ export default function StateAllocationManager() {
             SKU Geographic &amp; State Distribution Manager
           </h2>
           <p className="text-slate-600 text-xs sm:text-sm mt-1 max-w-2xl">
-            Designate authorized states, statutory FSSAI state-plant licenses, and batch regex rules for specific SKUs to detect cross-border gray-market diversion and knock-offs.
+            Select authorized states and cities for this SKU.
           </p>
         </div>
 

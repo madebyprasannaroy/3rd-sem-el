@@ -10,6 +10,7 @@ let output='';server.stdout.on('data',chunk=>{output+=chunk});server.stderr.on('
 try{
   let ready=false;for(let attempt=0;attempt<60;attempt++){try{const response=await fetch(`${env.E2E_BASE_URL}/api/health`);if(response.ok){ready=true;break;}}catch{}await new Promise(resolve=>setTimeout(resolve,500));}
   if(!ready)throw new Error(`Preview did not start: ${output}`);
-  const result=spawn(process.execPath,[require.resolve('@playwright/test/cli'),'test','workflow-smoke.spec.ts','--workers=1'],{cwd,env,windowsHide:true,stdio:'inherit'});
+  const specs=process.argv.slice(2);
+  const result=spawn(process.execPath,[require.resolve('@playwright/test/cli'),'test',...(specs.length?specs:['workflow-smoke.spec.ts','supply-chain.spec.ts']),'--workers=1'],{cwd,env,windowsHide:true,stdio:'inherit'});
   const code=await new Promise(resolve=>result.once('exit',resolve));process.exitCode=code??1;
 }finally{server.kill();}

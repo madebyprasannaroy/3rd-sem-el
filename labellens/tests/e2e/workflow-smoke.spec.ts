@@ -16,7 +16,8 @@ async function prepare(page:Page,role:"customer"|"manufacturer"|"inspector"){
   await page.route("https://fonts.googleapis.com/**",route=>route.abort());
   await page.route("**/api/**",async route=>{
     const req=route.request(),url=new URL(req.url()),pathname=url.pathname;let data:unknown={ok:true};let status=200;
-    if(pathname==="/api/health")data={ok:true};
+    if(pathname==="/api/supply-chain")data={ids:[],scans:[],available:true};
+    else if(pathname==="/api/health")data={ok:true};
     else if(pathname==="/api/customer/records"){
       if(url.searchParams.get("id")===complaintId)data={record:{...item,id:complaintId,record_type:"customer_complaint",metadata:{description:"Customer complaint saved",case_status:state.caseStatus}},fields:[],photos:[]};
       else if(url.searchParams.has("id"))data={record:{...item,metadata:{review_confirmed:state.reviewVersion>0,review_version:state.reviewVersion}},fields:evidence.map(f=>f.key==="mrp"?{...f,value:state.mrp}:f),photos:[]};
@@ -51,14 +52,14 @@ test("customer review, JSON export and complaint attachment retry",async({page},
   await page.getByRole("button",{name:/Report Product \/ File Complaint/}).click();const dialog=page.getByRole("dialog");
   await dialog.getByLabel("City / Area").fill("Pune");await dialog.getByLabel("Issue Category").selectOption("Suspected Counterfeit / Fake");await dialog.getByLabel("Detailed Description").fill("The purchased package has an unexpected batch destination.");await dialog.locator('input[name="image"]').setInputFiles(fixture);
   await dialog.getByRole("button",{name:"Submit complaint",exact:true}).click();await expect(dialog.getByText(/optional image failed/)).toBeVisible();
-  await dialog.getByRole("button",{name:"Retry image attachment"}).click();await expect(dialog.getByRole("heading",{name:"Your report is on record."})).toBeVisible();expect(state.complaints).toBe(1);expect(state.imageAttempts).toBe(2);
+  await dialog.getByRole("button",{name:"Retry image attachment"}).click();await expect(dialog.getByRole("heading",{name:"Complaint submitted"})).toBeVisible();expect(state.complaints).toBe(1);expect(state.imageAttempts).toBe(2);
   await page.screenshot({path:info.outputPath("customer.png"),fullPage:true});
 });
 test("manufacturer publishes evidence and registers an exact batch range",async({page},info)=>{
   const state=await prepare(page,"manufacturer");await page.goto("/manufacturer");await page.getByRole("button",{name:"Master catalog & batch dispatch"}).click();
   const master=page.locator("#master-reference");await master.locator('input[type="file"]').setInputFiles(fixture);await master.getByRole("button",{name:/Read label with OCR/}).click();
   await expect(master.getByText(/OCR populated readable values/)).toBeVisible();await master.getByLabel("SKU / Product Code").fill("MILLET-100");await master.getByLabel("Karnataka",{exact:true}).check();await master.getByLabel(/I have checked the source image/).check();await master.getByRole("button",{name:/Publish master reference/}).click();
-  await expect(page.getByText(/Master published. Register the exact batches/)).toBeVisible();const dispatch=page.locator("#batch-dispatch");await dispatch.getByLabel("Batch Number / Range Start").fill("KA-101");await dispatch.getByLabel(/Range End/).fill("KA-102");await dispatch.locator('input[name="manufacture_date"]').fill("2026-01-01");await dispatch.locator('input[name="expiry_date"]').fill("2099-01-01");await dispatch.locator('input[name="dispatch_date"]').fill("2026-02-01");await dispatch.getByLabel("Karnataka",{exact:true}).check();await dispatch.getByRole("button",{name:/Register batch dispatch/}).click();await expect(dispatch.getByText(/2 batch dispatch records saved/)).toBeVisible();expect(state.products).toHaveLength(1);expect(state.batches).toHaveLength(2);
+  await expect(page.getByText(/Master published. Register the exact batches/)).toBeVisible();const dispatch=page.locator("#batch-dispatch");await dispatch.getByLabel("Batch Number / Range Start").fill("KA-101");await dispatch.getByLabel(/Range End/).fill("KA-102");await dispatch.locator('input[name="manufacture_date"]').fill("2026-01-01");await dispatch.locator('input[name="expiry_date"]').fill("2099-01-01");await dispatch.locator('input[name="dispatch_date"]').fill("2026-02-01");await dispatch.getByLabel("Karnataka",{exact:true}).check();await dispatch.getByLabel("Factory origin").fill("Peenya Plant, Bengaluru, Karnataka");await dispatch.getByLabel("Distributor name").fill("Deccan Agro Logistics");await dispatch.getByLabel("Authorized route state").selectOption("Karnataka");await dispatch.getByLabel("Authorized route city").fill("Bengaluru");await dispatch.getByRole("button",{name:/Register batch dispatch/}).click();await expect(dispatch.getByText(/2 batch dispatch records saved/)).toBeVisible();expect(state.products).toHaveLength(1);expect(state.batches).toHaveLength(2);
   await page.getByRole("tab",{name:"Active Batch Dispatch Table"}).click();await expect(page.getByRole("cell",{name:"KA-101 Millet snack"})).toBeVisible();await page.screenshot({path:info.outputPath("manufacturer.png"),fullPage:true});
 });
 test("inspector filters the complaint map and records a batch recall",async({page},info)=>{

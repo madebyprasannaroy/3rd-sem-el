@@ -1,13 +1,14 @@
 // Root layout: wraps every page with the crisp Light Mode HTML shell, PWA metadata, and Service Worker registration.
 import "./globals.css";
 import "./workspace.css";
+import "./supply-chain.css";
 import type { Metadata, Viewport } from "next";
 import ServiceWorkerRegister from "@/components/ui/ServiceWorkerRegister";
 
 export const metadata: Metadata = {
-  title: "LabelLens | AI Food Label Intelligence & Legal Compliance (India Edition)",
+  title: "LabelLens | Label Verification & Compliance",
   description:
-    "Automated FSSAI & Legal Metrology packaging compliance and plain-language consumer nutrition intelligence.",
+    "Label verification, batch traceability and compliance records.",
   manifest: "/manifest.json",
   appleWebApp: {
     capable: true,

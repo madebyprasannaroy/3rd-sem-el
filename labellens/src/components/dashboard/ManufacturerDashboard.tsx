@@ -2,6 +2,7 @@
 import { scanCacheKey, scanListKey } from "@/lib/localScanCache";
 
 import { useState, useEffect } from "react";
+import SupplyChainConsole from "@/components/supply-chain/SupplyChainConsole";
 import Link from "next/link";
 import {
   UploadCloud,
@@ -25,7 +26,7 @@ import {
 import StateAllocationManager from "./StateAllocationManager";
 import ManufacturerTerminal from "@/components/manufacturer/ManufacturerTerminal";
 
-export default function ManufacturerDashboard({ initialScans, userId }: { initialScans: ScanRow[]; userId: string }) {
+export default function ManufacturerDashboard({ initialScans, userId, isDemo = false }: { initialScans: ScanRow[]; userId: string; isDemo?: boolean }) {
   const [draftScans, setDraftScans] = useState<ScanRow[]>(() =>
     filterScansForRole(initialScans, "manufacturer")
   );
@@ -135,6 +136,7 @@ export default function ManufacturerDashboard({ initialScans, userId }: { initia
 
   return (
     <div className="space-y-6">
+
       {/* Top Banner */}
       <div className="bg-gradient-to-r from-sky-600 via-sky-700 to-indigo-700 rounded-2xl p-6 text-white shadow-md flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
@@ -143,10 +145,10 @@ export default function ManufacturerDashboard({ initialScans, userId }: { initia
             <span>Pre-Print Artwork Audit &amp; Legal Metrology Verification</span>
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-white">
-            Manufacturer Compliance Portal
+            Manufacturer Batch &amp; Product Registry
           </h1>
           <p className="text-sky-50/90 text-sm mt-1 max-w-xl">
-            Upload pre-press artwork proofs to detect Legal Metrology &amp; FSSAI labeling errors before plates and cylinders go to production.
+            Upload artwork to check label declarations before printing.
           </p>
         </div>
 
@@ -169,6 +171,8 @@ export default function ManufacturerDashboard({ initialScans, userId }: { initia
           </button>
         </div>
       </div>
+
+      <SupplyChainConsole role="manufacturer" demo={isDemo}/>
 
       {/* View Switcher Tabs (Light Mode) */}
       <div className="flex flex-wrap border-b border-slate-200 gap-4">

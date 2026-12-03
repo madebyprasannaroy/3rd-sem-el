@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import SupplyChainConsole from "@/components/supply-chain/SupplyChainConsole";
 import Link from "next/link";
 import {
   Scale,
@@ -47,7 +48,7 @@ interface RuleItem {
   last_modified_by: string;
 }
 
-export default function InspectorDashboard({ initialScans, userId }: { initialScans: ScanRow[]; userId: string }) {
+export default function InspectorDashboard({ initialScans, userId, isDemo = false }: { initialScans: ScanRow[]; userId: string; isDemo?: boolean }) {
   const [activeTab, setActiveTab] = useState<"live-feed" | "rules" | "audit" | "command">("live-feed");
   const [offlineScans, setOfflineScans] = useState<OfflineInspectionRecord[]>([]);
   const [rules, setRules] = useState<RuleItem[]>([]);
@@ -132,6 +133,7 @@ export default function InspectorDashboard({ initialScans, userId }: { initialSc
 
   return (
     <div className="space-y-6">
+
       {/* Inspector Authority Banner (Light Mode) */}
       <div className="bg-gradient-to-r from-amber-500 via-amber-600 to-orange-600 rounded-2xl p-6 text-white shadow-md flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
@@ -140,10 +142,10 @@ export default function InspectorDashboard({ initialScans, userId }: { initialSc
             <span>Statutory Enforcement &amp; Legal Metrology Oversight</span>
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-white">
-            Inspector Governance Center
+            Inspector Compliance &amp; Enforcement Console
           </h1>
           <p className="text-amber-50/90 text-sm mt-1 max-w-xl">
-            Live pan-India scan surveillance, persistent rule governance with step-up verification, and immutable audit logs.
+            
           </p>
         </div>
 
@@ -156,6 +158,8 @@ export default function InspectorDashboard({ initialScans, userId }: { initialSc
           </div>
         </div>
       </div>
+
+      <SupplyChainConsole role="inspector" demo={isDemo}/>
 
       {/* Navigation Tabs (Light Mode) */}
       <div className="flex flex-wrap border-b border-slate-200 gap-3">

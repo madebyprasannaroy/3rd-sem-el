@@ -1,4 +1,5 @@
 "use client";
+import RecallGuard from "@/components/supply-chain/RecallGuard";
 import { scanCacheKey } from "@/lib/localScanCache";
 
 import { useEffect, useState } from "react";
@@ -608,14 +609,15 @@ export default function EnhancedScanView({
         </div>
       </div>
 
+      {role==="customer"&&<RecallGuard identifier={normalizedEvidence.batch} customer/>}
       {/* Inspector Only: Anti-Counterfeit & Fake Product Detection Shield */}
       {viewConfig.showAntiCounterfeit && (
-        <AntiCounterfeitShield
+        <RecallGuard identifier={normalizedEvidence.batch}><AntiCounterfeitShield
           assessment={antiCounterfeit}
           scanId={scanId}
           qrPayloads={parsedQrItems}
           onRefresh={handleRefreshAntiCounterfeit}
-        />
+        /></RecallGuard>
       )}
 
       {/* Inspector & Manufacturer Only: Offline Extraction Source & Raw OCR Transcript */}
@@ -880,7 +882,7 @@ export default function EnhancedScanView({
                 <p className="text-xs text-slate-500">
                   {role === "customer"
                     ? "Product identity, ingredients, allergens, and nutrition facts extracted from the pack."
-                    : "Traceable OCR evidence. Every correction updates verification status and audit trails."}
+                    : "Review and correct extracted label fields."}
                 </p>
               </div>
               <span className="text-xs font-bold text-slate-700 bg-slate-100 px-2.5 py-1 rounded-full">

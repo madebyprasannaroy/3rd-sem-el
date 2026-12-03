@@ -21,7 +21,7 @@ export default async function InspectorPortalPage() {
 
   return (
     <PortalShell userId={session.userId} role="inspector" userEmail={session.email} isDemo={session.isDemo}>
-      <InspectorDashboard initialScans={scans} userId={session.userId} />
+      <InspectorDashboard initialScans={scans} userId={session.userId} isDemo={session.isDemo} />
     </PortalShell>
   );
 }
