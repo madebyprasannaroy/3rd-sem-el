@@ -7,17 +7,18 @@ export function chainId(row: Row): ChainId {
     manufacturerId:row.manufacturer_id,batchRegistryId:row.batch_registry_id,originPlant:row.origin_plant,
     distributorName:row.distributor_name,authorizedState:row.authorized_state,authorizedCity:row.authorized_city,
     frozen:row.frozen,freezeReason:row.freeze_reason,frozenBy:row.frozen_by,seized:row.seized,
-    version:Number(row.version),isDemo:row.is_demo,originProof:row.origin_proof};
+    version:Number(row.version),isDemo:row.is_demo,originProof:row.origin_proof,demoRunId:row.demo_run_id,unitCount:row.unit_count};
 }
 export function chainScan(row: Row): ChainScan {
   return {id:row.id,registryId:row.registry_id,state:row.scan_state,city:row.scan_city,
     createdAt:row.created_at,counterfeit:row.counterfeit,frozenAtScan:row.frozen_at_scan,isDemo:row.is_demo};
 }
-export async function loadChain(db: SupabaseClient, options: {owner?:string;demo:boolean;identifier?:string}): Promise<ChainSnapshot> {
+export async function loadChain(db: SupabaseClient, options: {owner?:string;demo:boolean;identifier?:string;runId?:string}): Promise<ChainSnapshot> {
   const ids: ChainId[]=[];
   for(let offset=0;;offset+=1000) {
     let query=db.from("supply_chain_ids").select("*").eq("is_demo",options.demo).order("id").range(offset,offset+999);
-    if(options.owner)query=options.demo?query.or(`manufacturer_id.is.null,manufacturer_id.eq.${options.owner}`):query.eq("manufacturer_id",options.owner);
+    query=options.runId?query.eq("demo_run_id",options.runId):query.is("demo_run_id",null);
+    if(options.owner&&!options.runId)query=options.demo?query.or(`manufacturer_id.is.null,manufacturer_id.eq.${options.owner}`):query.eq("manufacturer_id",options.owner);
     if(options.identifier)query=query.eq("identifier",options.identifier.trim().toUpperCase());
     const rows=requireData(await query)??[];ids.push(...rows.map(chainId));if(rows.length<1000)break;
   }

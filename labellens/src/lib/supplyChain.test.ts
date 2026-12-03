@@ -1,3 +1,4 @@
+import { generateDemoRun } from "./demoSessionServer";
 import { beforeAll, afterAll, describe, expect, it } from "vitest";
 import { readFile, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -95,4 +96,32 @@ describe("atomic Supabase supply-chain operations",()=>{
       await expect(db.query("select ll_freeze_chain_id($1,'inspector',true,$2,0,false,'Release',null)",[inspector,demoChain().ids[0].id])).rejects.toThrow(/permission denied/);
     }finally{await db.exec("reset role");}
   });
+  it("atomically replaces shared demo data and clears only the active run", async () => {
+    const first = generateDemoRun();
+    const second = generateDemoRun();
+    const change = (revision: number, action: string, run: ReturnType<typeof generateDemoRun> | null) =>
+      scalar("select ll_change_demo_session($1,$2,$3) as value", [revision, action, run]);
+    expect(first.products.length).toBeGreaterThanOrEqual(3);
+    expect(first.products.length).toBeLessThanOrEqual(4);
+    expect(first.batches.every(batch => batch.unit_count >= 50 && batch.unit_count <= 100)).toBe(true);
+    expect(first.scans[0].scan_state).not.toBe(first.batches[0].authorized_state);
+
+    expect((await change(0, "start", first)).run_id).toBe(first.runId);
+    await expect(change(0, "end", null)).rejects.toMatchObject({ code: "40001" });
+    const batch = first.batches[0];
+    await scalar("select ll_freeze_chain_id($1,'inspector',true,$2,0,true,'Demo recall',null) as value", [inspector, batch.id]);
+    const report = "cc111111-1111-4111-8111-111111111111";
+    expect(await scalar("select ll_report_demo_stock($1,$2,$3,'Delhi','New Delhi') as value", [first.runId, batch.id, report])).toBe(report);
+    expect(await scalar("select revision as value from demo_session_signal")).toBe(2);
+    expect((await change(2, "regenerate", second)).run_id).toBe(second.runId);
+    expect(await scalar("select count(*)::int as value from supply_chain_ids where demo_run_id=$1", [first.runId])).toBe(0);
+    expect(await scalar("select count(*)::int as value from supply_chain_scans where registry_id=$1", [batch.id])).toBe(0);
+    expect(await scalar("select count(*)::int as value from supply_chain_actions where registry_id=$1", [batch.id])).toBe(0);
+    const ended = await change(3, "end", null);
+    expect(ended.run_id).toBeNull();
+    expect(ended.complaints).toEqual([]);
+    expect(await scalar("select count(*)::int as value from supply_chain_ids where demo_run_id is not null")).toBe(0);
+    expect(await scalar("select count(*)::int as value from supply_chain_ids where id=$1", [demoChain().ids[0].id])).toBe(1);
+  });
+
 });

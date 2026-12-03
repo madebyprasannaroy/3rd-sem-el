@@ -7,11 +7,12 @@ import { isDiverted, type ChainSnapshot } from "@/lib/supplyChain";
 import PrintNoticeButton from "@/components/supply-chain/PrintNoticeButton";
 
 export const dynamic="force-dynamic";
-export default async function EnforcementNotice({searchParams}:{searchParams:{state?:string;distributor?:string;id?:string}}){
+export default async function EnforcementNotice({searchParams}:{searchParams:{state?:string;distributor?:string;id?:string;runId?:string}}){
   const session=await getSession();if(!session)redirect("/login");if(session.role!=="inspector")redirect("/dashboard");
   const state=typeof searchParams.state==="string"?searchParams.state:"",distributor=typeof searchParams.distributor==="string"?searchParams.distributor:"",id=typeof searchParams.id==="string"?searchParams.id:"";
+  const runId=typeof searchParams.runId==="string"?searchParams.runId:undefined;
   let data:ChainSnapshot;
-  try{data=await loadChain(supabaseAdmin(),{demo:session.isDemo===true});}
+  try{data=await loadChain(supabaseAdmin(),{runId,demo:Boolean(runId)||session.isDemo===true});}
   catch{return <main className="enforcement-notice"><h1>Enforcement notice unavailable</h1><p>Connect Supabase and apply migration 0009 to export current registry evidence.</p><a href="/inspector">Return to inspector dashboard</a></main>;}
   const entries=data.ids.filter(entry=>(!id||entry.id===id)&&(!distributor||entry.distributorName===distributor)&&
     data.scans.some(scan=>scan.registryId===entry.id&&(!state||scan.state===state)&&(isDiverted(entry,scan)||scan.counterfeit||entry.frozen)) ||
@@ -19,7 +20,7 @@ export default async function EnforcementNotice({searchParams}:{searchParams:{st
   const reference=`LL-ENF-${new Date().toISOString().slice(0,10).replaceAll("-","")}-${randomUUID().slice(0,8).toUpperCase()}`;
   return <main className="enforcement-notice"><div className="notice-controls chain-heading"><a href="/inspector">Return to inspector dashboard</a><PrintNoticeButton/></div>
     <h1>Legal Metrology &amp; Anti-Counterfeit Field Inspection Notice</h1>
-    <p>Field inspection draft · Review and sign before service.</p>{session.isDemo&&<p><strong>SIMULATED DEMO NOTICE — NOT FOR SERVICE</strong></p>}
+    <p>Field inspection draft · Review and sign before service.</p>{(session.isDemo||runId)&&<p><strong>SIMULATED DEMO NOTICE — NOT FOR SERVICE</strong></p>}
     <dl className="notice-metadata"><div><dt>Notice Reference ID</dt><dd>{reference}</dd></div><div><dt>Generated at</dt><dd>{new Date().toLocaleString("en-IN",{timeZone:"Asia/Kolkata",dateStyle:"full",timeStyle:"long"})}</dd></div><div><dt>Inspector account</dt><dd>{session.userId}</dd></div><div><dt>Target state</dt><dd>{state||"All flagged states"}</dd></div><div><dt>Distributor</dt><dd>{distributor||"All distributors"}</dd></div><div><dt>Selected ID</dt><dd>{id?data.ids.find(entry=>entry.id===id)?.identifier??"Unknown ID":"All flagged IDs in scope"}</dd></div></dl>
     {!entries.length&&<p>No flagged or frozen IDs match this selection.</p>}
     {entries.map(entry=>{

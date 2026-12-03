@@ -8,7 +8,7 @@ export default function FreezeButton({entry,available,onChanged,inspector=false}
   async function toggle(seized?:boolean){
     setBusy(true);setError("");
     const frozen=seized!==undefined?true:!entry.frozen;
-    try{await jsonRequest("/api/supply-chain",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:entry.id,expectedVersion:entry.version,frozen,
+    try{await jsonRequest(entry.demoRunId?`/api/supply-chain?runId=${entry.demoRunId}`:"/api/supply-chain",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:entry.id,expectedVersion:entry.version,frozen,
       reason:frozen?reason:"Released after registry review.",...(seized!==undefined?{seized}:{})})});onChanged();}
     catch(e){setError((e as Error).message);onChanged();}finally{setBusy(false);}
   }

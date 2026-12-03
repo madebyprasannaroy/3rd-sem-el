@@ -7,6 +7,7 @@ export type ChainId = {
   originPlant: string; distributorName: string; authorizedState: string; authorizedCity: string;
   frozen: boolean; freezeReason: string; frozenBy: string | null; seized: boolean;
   version: number; isDemo: boolean; originProof: string;
+  demoRunId?: string | null; unitCount?: number | null;
 };
 export type ChainScan = {
   id: string; registryId: string; state: string; city: string; createdAt: string;

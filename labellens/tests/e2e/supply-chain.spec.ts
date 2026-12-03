@@ -66,3 +66,50 @@ test("mobile and dark-theme verification retains the three route steps",async({p
   await page.evaluate(()=>document.documentElement.classList.add("dark"));
   await expect(page.getByText("Factory Origin",{exact:true})).toBeVisible();await page.screenshot({path:info.outputPath("mobile-dark-verification.png"),fullPage:true});
 });
+
+test("shared session starts, regenerates and ends across laptops without reload", async ({browser}) => {
+  const inspectorContext = await browser.newContext();
+  const manufacturerContext = await browser.newContext();
+  const inspector = await inspectorContext.newPage();
+  const manufacturer = await manufacturerContext.newPage();
+  let revision = 0;
+  let runId: string | null = null;
+  let product = "";
+  const fixture = demoChain();
+
+  for (const [page, role] of [[inspector, "inspector"], [manufacturer, "manufacturer"]] as const) {
+    await prepare(page, role, {...fixture, available:true});
+    await page.route("**/api/demo/session*", async route => {
+      if (route.request().method() === "POST") {
+        const {action} = route.request().postDataJSON();
+        revision++;
+        runId = action === "end" ? null : "90000000-0000-4000-8000-" + String(revision).padStart(12, "0");
+        product = action === "start" ? "Millet crackers" : "Ginger biscuits";
+      }
+      const known = new URL(route.request().url()).searchParams.get("revision");
+      await route.fulfill({json: known === String(revision) ? {unchanged:true} : {
+        revision, runId, active:Boolean(runId), generatedAt:null, products:runId?[product]:[], complaints:[],
+      }});
+    });
+    await page.route("**/api/supply-chain*", async route => {
+      const selected = new URL(route.request().url()).searchParams.get("runId");
+      const ids = selected && selected === runId ? [{...fixture.ids[0], productName:product,
+        identifier: "BATCH-RUN-" + revision, demoRunId:runId, unitCount:75}] : [];
+      await route.fulfill({json:{available:true,ids,scans:[]}});
+    });
+  }
+
+  try {
+    await Promise.all([inspector.goto("/inspector"), manufacturer.goto("/manufacturer")]);
+    await inspector.getByRole("button", {name:"Start Demo Mode"}).click();
+    await expect(manufacturer.getByText("BATCH-RUN-1", {exact:true})).toBeVisible();
+    await manufacturer.getByRole("button", {name:"Regenerate New Random Run"}).click();
+    await expect(inspector.getByText("BATCH-RUN-2", {exact:true})).toBeVisible();
+    await expect(inspector.getByText("BATCH-RUN-1", {exact:true})).toHaveCount(0);
+    await inspector.getByRole("button", {name:"End Simulation"}).click();
+    await expect(manufacturer.getByRole("button", {name:"Start Demo Mode"})).toBeVisible();
+    await expect(manufacturer.getByText("BATCH-RUN-2", {exact:true})).toHaveCount(0);
+  } finally {
+    await Promise.all([inspectorContext.close(),manufacturerContext.close()]);
+  }
+});

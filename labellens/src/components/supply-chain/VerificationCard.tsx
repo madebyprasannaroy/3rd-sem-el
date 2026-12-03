@@ -1,12 +1,16 @@
 "use client";
 import { useState } from "react";
 import { FROZEN_WARNING, verificationStatus, type ChainId, type ChainScan } from "@/lib/supplyChain";
-import { postJson, requestId as newRequestId } from "@/components/customer/api";
+import { jsonRequest, postJson, requestId as newRequestId } from "@/components/customer/api";
 import RouteTimeline from "./RouteTimeline";
 export default function VerificationCard({entry,scan,available,verified=false,customer=false}:{entry:ChainId;scan?:ChainScan;available:boolean;verified?:boolean;customer?:boolean}){
   const [busy,setBusy]=useState(false),[receipt,setReceipt]=useState(""),[error,setError]=useState("");
   const [requestId]=useState(()=>newRequestId());
   async function report(){if(!scan)return;setBusy(true);setError("");try{
+    if(entry.demoRunId){
+      const result=await jsonRequest<{id:string}>("/api/demo/session",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({runId:entry.demoRunId,id:entry.id,requestId,state:scan.state,city:scan.city})});
+      setReceipt(result.id);return;
+    }
     const result=await postJson<{id:string}>("/api/customer/complaints",{productName:entry.productName,brand:entry.isDemo?"LabelLens demo":"Registered manufacturer",
       batch:entry.identifier,state:scan.state,city:scan.city,category:"Suspected Counterfeit / Fake",requestId,
       description:`${entry.isDemo?"SIMULATED FIELD REPORT. ":""}Store selling frozen stock: ${entry.identifier}. Observed in ${scan.city}, ${scan.state}. Freeze reason: ${entry.freezeReason}. Origin: ${entry.originPlant}. Distributor: ${entry.distributorName}. Follow up to identify the store and preserve purchase evidence.`});setReceipt(result.id);
