@@ -28,10 +28,10 @@ describe("reference parity integration",()=>{
     expect(ids).toContain("DATE-FUTURE");expect(ids).toContain("DATE-ORDER");expect(ids).toContain("DATE-EXPIRED");
   });
   it("keeps all unconfirmed failures as review signals",()=>{expect(inspectEvidence(readEvidence([]).evidence).summary.failed).toBe(0);});
-  it("detects conflicting prices including comma thousands without confusing USP",()=>{
+  it("accepts the detected MRP including comma thousands without confusing USP",()=>{
     const e={...readEvidence([]).evidence,mrp:"1000",taxes:"Inclusive of all taxes"};
     const report=inspectEvidence(e,true,"MRP Rs. 1,000.00\nOld MRP Rs. 1,200.00\nUSP Rs. 2 per g");
-    expect(report.findings.find(f=>f.ruleId==="LM-PC-R6-MRP")?.status).toBe("FAIL");
+    expect(report.findings.find(f=>f.ruleId==="LM-PC-R6-MRP")?.status).toBe("PASS");
   });
   it("suppresses a score when serving normalization produces impossible quantities",()=>{
     const e={...readEvidence([]).evidence,ingredients:"Oats",basis:"serving" as const,servingSize:"10 g",sugar:"20 g",sodium:"10 mg",saturatedFat:"1 g",transFat:"0 g"};

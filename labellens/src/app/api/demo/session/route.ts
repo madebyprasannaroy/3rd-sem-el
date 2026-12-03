@@ -22,6 +22,11 @@ export async function GET(request: Request) {
 const change = z.object({
   action: z.enum(["start", "regenerate", "end"]),
   revision: z.number().int().nonnegative(),
+  config: z.object({
+    products: z.array(z.object({name:z.string().trim().min(2).max(120),category:z.string().trim().min(2).max(80)}).strict()).min(1).max(6),
+    batchesPerProduct:z.number().int().min(1).max(10), unitsPerBatch:z.number().int().min(50).max(100),
+    originPlant:z.string().trim().min(2).max(160), authorizedStates:z.array(z.enum(STATES)).min(1).max(36),
+  }).strict().optional(),
 }).strict();
 
 export async function POST(request: Request) {
@@ -30,7 +35,7 @@ export async function POST(request: Request) {
     if (!input.success) throw new ApiError("Invalid demo session action.");
     const { action, revision } = input.data;
     const row = requireData(await db.rpc("ll_change_demo_session", {
-      p_action: action, p_revision: revision, p_run: action === "end" ? null : generateDemoRun(),
+      p_action: action, p_revision: revision, p_run: action === "end" ? null : generateDemoRun(input.data.config),
     }));
     if (!row) throw new ApiError("Shared demo session is unavailable.", 503);
     return NextResponse.json(serializeDemoRun(row), { headers });

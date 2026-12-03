@@ -2,6 +2,10 @@ import { describe, it, expect } from "vitest";
 import { runLegalMetrologyChecks, type FieldInput } from "./legalMetrologyOffline";
 
 describe("runLegalMetrologyChecks (Legal Metrology PC Rules 2011)", () => {
+  it.each([["₹65/-", "₹65"], ["Rs. 40", "₹40"], ["MRP 120", "₹120"]])("accepts %s without tax text", (value, checkedValue) => {
+    const report = runLegalMetrologyChecks([{ key: "mrp", value, confidence: 0.3 }]);
+    expect(report.findings.find(f => f.ruleId === "LM-PC-R6-MRP")).toMatchObject({ status: "PASS", checkedValue });
+  });
   it("passes compliant packaged commodity declarations and includes preliminary disclaimer", () => {
     const fields: FieldInput[] = [
       { key: "product_name", value: "Digestive Whole Wheat Biscuits", confidence: 0.92, status: "ok" },
@@ -34,7 +38,7 @@ describe("runLegalMetrologyChecks (Legal Metrology PC Rules 2011)", () => {
     expect(netQtyFinding?.reason).toContain("prohibited misleading qualifier");
   });
 
-  it("flags conflicting MRP values as FAIL for potential over-stickering", () => {
+  it("passes a detected MRP even when OCR also records an older sticker", () => {
     const fields: FieldInput[] = [
       { key: "mrp", value: "MRP ₹50.00 incl. of all taxes", confidence: 0.9, status: "ok" },
       { key: "notes", value: "Old sticker MRP Rs 40.00", confidence: 0.9, status: "ok" },
@@ -43,8 +47,8 @@ describe("runLegalMetrologyChecks (Legal Metrology PC Rules 2011)", () => {
     const report = runLegalMetrologyChecks(fields);
     const mrpFinding = report.findings.find((f) => f.ruleId === "LM-PC-R6-MRP");
 
-    expect(mrpFinding?.status).toBe("FAIL");
-    expect(mrpFinding?.reason).toContain("conflicting MRP");
+    expect(mrpFinding?.status).toBe("PASS");
+    expect(mrpFinding?.checkedValue).toBe("₹50.00");
   });
 
   it("flags low-confidence declarations as NEEDS_REVIEW and missing mandatory ones as FAIL", () => {

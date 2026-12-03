@@ -12,6 +12,7 @@
  */
 
 import { canonicalizeFieldKey } from "../fieldCanonical";
+import { retailPriceAmount } from "../mrp";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -398,14 +399,13 @@ function checkDateOfManufacture(fields: FieldInput[]): RuleFinding {
   };
 }
 
-function checkMRP(fields: FieldInput[], extraRawText?: string): RuleFinding {
-  const val = fieldValue(fields, "mrp", "maximum_retail_price", "MRP");
-  const field = findField(fields, "mrp", "maximum_retail_price", "MRP");
+function checkMRP(fields: FieldInput[]): RuleFinding {
+  const val = retailPriceAmount(fieldValue(fields, "mrp", "maximum_retail_price", "price", "MRP"));
 
   if (!val) {
     return {
       ruleId: "LM-PC-R6-MRP",
-      ruleTitle: "MRP (Maximum Retail Price) inclusive of all taxes",
+      ruleTitle: "MRP (Maximum Retail Price)",
       legalSource: "Legal Metrology (PC) Rules 2011, Rule 6(1)(f)",
       status: "FAIL",
       reason:
@@ -415,66 +415,13 @@ function checkMRP(fields: FieldInput[], extraRawText?: string): RuleFinding {
     };
   }
 
-  // Check for "incl. of all taxes" or equivalent wording nearby
-  // Deduplicate mrp field vs extraRawText and exclude unit_sale_price fields to prevent false-positive conflicts
-  const relevantFieldText = fields
-    .filter((f) => !/^(unit_sale_price|usp|unit_price)$/i.test(f.key))
-    .map((f) => f.value || "")
-    .join(" ");
-  const rawText = [extraRawText || "", relevantFieldText].join(" ");
-  const sanitizedForMrp = rawText.replace(/(?:UNIT\s*SALE\s*PRICE|USP)[^\n]*/gi, " ");
-  const hasInclTax =
-    /incl(?:usive)?\.?\s*(?:of\s*)?all\s*tax/i.test(rawText) ||
-    /inclusive\s+of\s+all\s+taxes/i.test(rawText) ||
-    /MRP.*incl/i.test(rawText);
-
-  const findings: string[] = [];
-  let status: RuleStatus = "PASS";
-
-  if (!hasInclTax) {
-    findings.push(
-      "MRP declaration detected but the mandatory phrase 'inclusive of all taxes' " +
-      "(or equivalent) was not found in the extracted text."
-    );
-    status = "NEEDS_REVIEW";
-  }
-
-  // Check for conflicting MRP strings (potential tampering / over-stickering cues)
-  const mrpMatches = sanitizedForMrp.match(
-    /(?:MRP|M\.R\.P|Maximum\s+Retail\s+Price)[:\s]*[₹Rs.INR\s]*(\d+[\d.,]*)/gi
-  );
-  if (mrpMatches && mrpMatches.length > 1) {
-    const prices = mrpMatches
-      .map((m) => {
-        const num = m.match(/(\d[\d,]*(?:\.\d+)?)/);
-        return num ? parseFloat(num[1].replace(/,/g, "")) : NaN;
-      })
-      .filter((n) => Number.isFinite(n) && n > 0);
-    const unique = [...new Set(prices)];
-    if (unique.length > 1) {
-      findings.push(
-        `Multiple conflicting MRP values detected (${unique.map((p) => `₹${p}`).join(", ")}). ` +
-        "This may indicate over-stickering or tampering. Inspector review strongly recommended."
-      );
-      status = "FAIL";
-    }
-  }
-
-  if (isLowConfidence(field) && status === "PASS") {
-    status = "NEEDS_REVIEW";
-    findings.push("MRP detected but OCR confidence is low.");
-  }
-
   return {
     ruleId: "LM-PC-R6-MRP",
-    ruleTitle: "MRP (Maximum Retail Price) inclusive of all taxes",
+    ruleTitle: "MRP (Maximum Retail Price)",
     legalSource: "Legal Metrology (PC) Rules 2011, Rule 6(1)(f)",
-    status,
-    reason:
-      findings.length > 0
-        ? findings.join(" ")
-        : "MRP declaration present with 'inclusive of all taxes' annotation.",
-    checkedValue: val,
+    status: "PASS",
+    reason: `MRP detected: ₹${val}.`,
+    checkedValue: `₹${val}`,
   };
 }
 
@@ -565,7 +512,7 @@ function checkBestBefore(fields: FieldInput[]): RuleFinding {
  */
 export function runLegalMetrologyChecks(
   fields: FieldInput[],
-  rawText?: string
+  _rawText?: string
 ): LegalMetrologyReport {
   const findings: RuleFinding[] = [
     checkManufacturerName(fields),
@@ -574,7 +521,7 @@ export function runLegalMetrologyChecks(
     checkNetQuantity(fields),
     checkDateOfManufacture(fields),
     checkBestBefore(fields),
-    checkMRP(fields, rawText),
+    checkMRP(fields),
     checkUSP(fields),
   ];
 

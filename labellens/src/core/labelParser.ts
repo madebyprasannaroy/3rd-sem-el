@@ -209,6 +209,7 @@ export function extractFieldsFromText(
       /(?:M\.?R\.?P\.?|Maximum\s+Retail\s+Price|MARR?S|VRP|MRB)[.,:\s]*(?:Rs[.,]?|INR|₹)?\s*(\d+(?:[.,]\d{1,2})?)\s*(?:\/-)?/i
     ) ||
     text.match(/(?:Rs[.,]?|₹)\s*(\d+(?:[.,]\d{1,2})?)\s*(?:\/-|\.)?\s*\(?\s*INCL/i) ||
+    text.match(/^\s*(?:₹|Rs\.?|INR)\s*(\d[\d,]*(?:\.\d{1,2})?)(?:\s*\/-)?\s*$/im) ||
     text.match(
       /\b(\d{1,4}(?:\.\d{1,2})?)\s*(?:\/-)?\s*\(\s*INCL(?:USIVE)?\.?\s*(?:OF\s*)?ALL\s*TAX/i
     );

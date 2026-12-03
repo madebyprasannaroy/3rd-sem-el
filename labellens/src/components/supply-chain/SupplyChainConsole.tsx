@@ -9,6 +9,8 @@ import { useChainRegistry } from "./useChainRegistry";
 import { DemoSessionControls, useDemoSession } from "./DemoSessionControls";
 import FreezeButton from "./FreezeButton";
 import VerificationCard from "./VerificationCard";
+import FieldComplaintFeed, { printComplaints } from "@/components/inspector/FieldComplaintFeed";
+import type { DemoRun } from "@/lib/demoSession";
 
 function RegistryForm({entry,onSaved}:{entry?:ChainId;onSaved:()=>void}){
   const [busy,setBusy]=useState(false),[message,setMessage]=useState("");
@@ -45,11 +47,11 @@ export default function SupplyChainConsole(props: ConsoleProps) {
   const runId = state.session?.runId ?? undefined;
   return <>
     <DemoSessionControls role={props.role} state={state}/>
-    <RegistryConsole key={runId ?? "normal"} {...props} demo={Boolean(runId)||props.demo} runId={runId}/>
+    <RegistryConsole key={runId ?? "normal"} {...props} demo={Boolean(runId)||props.demo} runId={runId} session={state.session}/>
   </>;
 }
 
-function RegistryConsole({role,demo=false,identifier,scanState="",scanCity="",runId}:ConsoleProps & {runId?:string}){
+function RegistryConsole({role,demo=false,identifier,scanState="",scanCity="",runId,session}:ConsoleProps & {runId?:string;session?:DemoRun}){
   const [query,setQuery]=useState(identifier??(role==="customer"&&demo&&!runId?"BATCH-001":"")),[lookup,setLookup]=useState(identifier??(role==="customer"&&demo&&!runId?"BATCH-001":""));
   const [state,setState]=useState(""),[distributor,setDistributor]=useState(""),[kind,setKind]=useState("ALL");
   const [selected,setSelected]=useState(""),[leaksOnly,setLeaksOnly]=useState(false);
@@ -57,6 +59,7 @@ function RegistryConsole({role,demo=false,identifier,scanState="",scanCity="",ru
   const [locationState,setLocationState]=useState(scanState||"Karnataka"),[city,setCity]=useState(scanCity||"Bengaluru");
   const [verification,setVerification]=useState<{id:string;entry:ChainId;scan:ChainScan}|null>(null);
   const [busy,setBusy]=useState(false),[actionError,setActionError]=useState("");
+  const [reportError,setReportError]=useState("");
   const pendingScan=useRef<{signature:string;requestId:string}|null>(null);
   const {snapshot,error,loading,refresh}=useChainRegistry(demo,role==="customer"?lookup||undefined:undefined,role!=="customer"||demo||Boolean(lookup),runId);
   useEffect(()=>{if(identifier!==undefined){setQuery(identifier);setLookup(identifier);setVerification(null);}},[identifier]);
@@ -66,6 +69,22 @@ function RegistryConsole({role,demo=false,identifier,scanState="",scanCity="",ru
     (!state||snapshot.scans.some(scan=>scan.registryId===entry.id&&scan.state===state))&&(!leaksOnly||leaked(entry))&&(!crossStateOnly||snapshot.scans.some(scan=>scan.registryId===entry.id&&scan.state.toLowerCase()!==entry.authorizedState.toLowerCase()))&&
     (role==="customer"?entry.identifier===lookup.trim().toUpperCase():!query||`${entry.identifier} ${entry.productName}`.toLowerCase().includes(query.toLowerCase())));
   const active=snapshot.ids.find(entry=>entry.id===selected);
+  const demoComplaints = role === "inspector" && runId ? (session?.complaints ?? []).flatMap(complaint => {
+    const entry = snapshot.ids.find(item => item.identifier === complaint.batch);
+    if ((state && complaint.state !== state) || (distributor && entry?.distributorName !== distributor)
+      || (kind !== "ALL" && entry?.kind !== kind) || (leaksOnly && (!entry || !leaked(entry)))
+      || (crossStateOnly && (!entry || !snapshot.scans.some(scan => scan.registryId === entry.id && scan.state !== entry.authorizedState)))
+      || (query && !`${complaint.batch} ${complaint.product || entry?.productName || ""}`.toLowerCase().includes(query.toLowerCase()))) return [];
+    const status = [entry?.frozen && "FROZEN / RECALLED", entry?.seized && "SEIZED", entry && leaked(entry) && "FIELD FLAG"].filter(Boolean);
+    return [{
+      id: complaint.id, product: complaint.product || entry?.productName || "",
+      batch: complaint.batch, state: complaint.state, city: complaint.city,
+      category: complaint.issue, description: complaint.description || complaint.issue,
+      severity: complaint.severity || (complaint.issue === "Frozen stock reported" ? "Critical" : "Medium"),
+      timestamp: complaint.timestamp ?? session?.generatedAt ?? "",
+      status: status.join(", ") || "No registry flag recorded",
+    }];
+  }).sort((a,b) => b.timestamp.localeCompare(a.timestamp)) : [];
   const currentChecked=verification?snapshot.ids.find(entry=>entry.id===verification.id):undefined;
   const checked=verification&&(!currentChecked||verification.entry.version>currentChecked.version)?verification.entry:currentChecked;
   const stateRanking=STATES.map(name=>({name,count:snapshot.scans.filter(scan=>scan.state===name&&snapshot.ids.some(entry=>entry.id===scan.registryId&&(isDiverted(entry,scan)||scan.counterfeit))).length})).sort((a,b)=>b.count-a.count||a.name.localeCompare(b.name));
@@ -87,6 +106,13 @@ function RegistryConsole({role,demo=false,identifier,scanState="",scanCity="",ru
       </section>
       <section className="chain-panel"><h3>Distributor Leak Accountability</h3><p className="chain-muted">Leak rate counts distinct IDs scanned outside their assigned state. Repeat scans count once per ID.</p><div className="chain-table-scroll"><table><thead><tr><th>Distributor</th><th>Assigned batches / units</th><th>Out-of-state IDs</th><th>Leak rate</th><th>Counterfeit flags</th><th>Action</th></tr></thead><tbody>{ranking.map(item=><tr key={item.name}><td>{item.name}</td><td>{item.batches} / {item.serials}<small>{item.total} total IDs</small></td><td>{item.diversions}</td><td>{item.rate.toFixed(1)}%</td><td>{item.counterfeit}</td><td><button onClick={()=>{setDistributor(item.name);setLeaksOnly(true);setCrossStateOnly(true);setState("");}}>View leaked IDs</button><a target="_blank" rel="noopener noreferrer" href={`/inspector/notice?distributor=${encodeURIComponent(item.name)}${runId?"&runId="+runId:""}`}>Export notice</a></td></tr>)}</tbody></table></div></section>
     </div>}
+    {role==="inspector"&&runId&&<FieldComplaintFeed items={demoComplaints} error={reportError} onExport={()=>{
+      const report=window.open("","_blank");
+      if(!report){setReportError("Allow pop-ups to open the complaints report.");return;}
+      report.opener=null;
+      setReportError("");
+      printComplaints(demoComplaints, ["Simulated complaints",state,distributor].filter(Boolean).join(" · "),report);
+    }}/>}
     {role==="customer"&&runId&&!lookup&&snapshot.ids.length>0&&<button type="button" onClick={()=>{
       const identifier=snapshot.ids[0].identifier;
       setQuery(identifier);setLookup(identifier);

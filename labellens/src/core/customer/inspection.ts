@@ -40,7 +40,6 @@ export function inspectEvidence(e:LabelEvidence,confirmed=false,rawText="",now=n
   const report=runLegalMetrologyChecks(fields,rawText);
   const add=(id:string,title:string,value:string|undefined,valid:boolean,reason:string,reviewOnly=false)=>report.findings.push({ruleId:id,ruleTitle:title,legalSource:"Label declaration / preliminary format check",checkedValue:value,status:valid?confirmed?"PASS":"NEEDS_REVIEW":reviewOnly||!confirmed?"NEEDS_REVIEW":"FAIL",reason});
   add("FOOD-FSSAI","FSSAI licence format",e.fssai,/^[12]\d{13}$/.test(e.fssai),"Expected 14 digits starting with 1 or 2. Format does not verify a live licence.");
-  add("FOOD-BATCH","Batch / lot traceability",e.batch,Boolean(e.batch.trim()),"A legible batch or lot is needed for traceability.");
   add("LM-ORIGIN","Country of origin / import declaration",e.countryOfOrigin,Boolean(e.countryOfOrigin?.trim()),"Verify applicability for imported goods; origin cannot be established from a barcode prefix.",true);
   add("FOOD-VEG","Vegetarian / non-vegetarian declaration",e.vegNonVeg,Boolean(e.vegNonVeg),"Text detection cannot verify the printed emblem, shape, size or colour. Inspect the source image.",true);
   add("FOOD-NUTRITION","Nutrition panel completeness",e.basis,[e.energy,e.protein,e.carbohydrates,e.totalFat,e.sugar,e.addedSugar,e.saturatedFat,e.transFat,e.sodium].every(Boolean)&&e.basis!=="unknown","Check energy, protein, carbohydrates, total/added sugar, total/saturated/trans fat, sodium and nutrition basis; product exemptions require review.",true);
@@ -53,7 +52,7 @@ export function inspectEvidence(e:LabelEvidence,confirmed=false,rawText="",now=n
   if(e.barcode){const barcode=validateGs1BarcodeChecksum(e.barcode);add("GS1-CHECKSUM","EAN / UPC check digit",e.barcode,barcode.valid,"Checksum checks digit integrity only; it does not authenticate a product.");}
   if(e.qrCode){const qr=parseQrPayload(e.qrCode);add("QR-DOMAIN","QR payload / destination",e.qrCode,qr.isUrl,qr.domain?`Destination: ${qr.domain}. Compare with the manufacturer's official domain; no link is opened automatically.`:"Non-URL payload; inspect manually.",true);}
   // Unconfirmed OCR failures are review signals, never a statutory verdict.
-  if(!confirmed)for(const f of report.findings)if(f.status!=="NOT_APPLICABLE")f.status="NEEDS_REVIEW";
+  if(!confirmed)for(const f of report.findings)if(f.status!=="NOT_APPLICABLE"&&!(f.ruleId==="LM-PC-R6-MRP"&&f.status==="PASS"))f.status="NEEDS_REVIEW";
   report.summary={total:report.findings.length,passed:report.findings.filter(f=>f.status==="PASS").length,failed:report.findings.filter(f=>f.status==="FAIL").length,needsReview:report.findings.filter(f=>f.status==="NEEDS_REVIEW").length,notApplicable:report.findings.filter(f=>f.status==="NOT_APPLICABLE").length};
   return report;
 }

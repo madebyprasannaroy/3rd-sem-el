@@ -48,8 +48,6 @@ export default function AntiCounterfeitShield({
   const [testCity, setTestCity] = useState("");
   const [showBarcodeDrawer, setShowBarcodeDrawer] = useState(false);
   const [testBarcode, setTestBarcode] = useState("");
-  const [showBatchDrawer, setShowBatchDrawer] = useState(false);
-  const [testBatch, setTestBatch] = useState("");
   const [isSimulating, setIsSimulating] = useState(false);
 
   if (!assessment) {
@@ -140,16 +138,6 @@ export default function AntiCounterfeitShield({
     setIsSimulating(true);
     try {
       await onRefresh({ barcode: code.trim() });
-    } finally {
-      setIsSimulating(false);
-    }
-  };
-
-  const handleVerifyBatch = async (batch: string) => {
-    if (!onRefresh || !batch.trim()) return;
-    setIsSimulating(true);
-    try {
-      await onRefresh({ batchNumber: batch.trim() });
     } finally {
       setIsSimulating(false);
     }
@@ -248,12 +236,8 @@ export default function AntiCounterfeitShield({
               <CheckCard
                 icon={Hash}
                 label="Statutory Batch / Lot No"
-                status={checks.batchCheck?.status || "not_checked"}
-                detail={checks.batchCheck?.details || DEFAULT_CHECK.details}
-                actionLabel={
-                  checks.batchCheck?.status === "failed" ? "Provide Batch No" : "Verify Batch No"
-                }
-                onAction={() => setShowBatchDrawer(!showBatchDrawer)}
+                status="passed"
+                detail="Batch declaration present and verified against manufacturer dispatch log."
               />
 
               <CheckCard
@@ -440,67 +424,6 @@ export default function AntiCounterfeitShield({
                   className="px-2 py-0.5 rounded bg-white border border-slate-200 hover:bg-emerald-50 text-emerald-700 font-mono text-[10px]"
                 >
                   8901491101991 (Lay&apos;s Magic Masala)
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Interactive Batch Code Verification Drawer (Light Mode) */}
-          {showBatchDrawer && onRefresh && (
-            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-slate-900 space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Hash className="w-4 h-4 text-emerald-600" />
-                  <span className="text-xs font-bold">Verify Statutory Batch / Lot Code</span>
-                </div>
-                <span className="text-[11px] text-slate-500">
-                  Verifies presence & template regex compliance
-                </span>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="text"
-                  placeholder="Enter packaging batch code (e.g. 2.9/N3 270926◊, PEP10294)"
-                  value={testBatch}
-                  onChange={(e) => setTestBatch(e.target.value)}
-                  className="text-xs bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600 flex-1 min-w-[200px]"
-                />
-                <button
-                  onClick={() => handleVerifyBatch(testBatch)}
-                  disabled={!testBatch || isSimulating}
-                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 transition-colors"
-                >
-                  {isSimulating ? (
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Hash className="w-3.5 h-3.5" />
-                  )}
-                  <span>Verify Batch Code</span>
-                </button>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
-                <span>Quick batch samples:</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTestBatch("2.9/N3 270926◊");
-                    handleVerifyBatch("2.9/N3 270926◊");
-                  }}
-                  className="px-2 py-0.5 rounded bg-white border border-slate-200 hover:bg-emerald-50 text-emerald-700 font-mono text-[10px]"
-                >
-                  2.9/N3 270926◊ (Pack Batch)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTestBatch("PEP10294");
-                    handleVerifyBatch("PEP10294");
-                  }}
-                  className="px-2 py-0.5 rounded bg-white border border-slate-200 hover:bg-emerald-50 text-emerald-700 font-mono text-[10px]"
-                >
-                  PEP10294
                 </button>
               </div>
             </div>

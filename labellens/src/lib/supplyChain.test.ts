@@ -98,7 +98,11 @@ describe("atomic Supabase supply-chain operations",()=>{
   });
   it("atomically replaces shared demo data and clears only the active run", async () => {
     const first = generateDemoRun();
-    const second = generateDemoRun();
+    const customProducts = [{ name: "Ragi chips", category: "Packaged Food" }];
+    const second = generateDemoRun({
+      products: customProducts, batchesPerProduct: 2, unitsPerBatch: 100,
+      originPlant: "Custom plant, Chennai", authorizedStates: ["Tamil Nadu", "Delhi"],
+    });
     const change = (revision: number, action: string, run: ReturnType<typeof generateDemoRun> | null) =>
       scalar("select ll_change_demo_session($1,$2,$3) as value", [revision, action, run]);
     expect(first.products.length).toBeGreaterThanOrEqual(3);
@@ -113,7 +117,10 @@ describe("atomic Supabase supply-chain operations",()=>{
     const report = "cc111111-1111-4111-8111-111111111111";
     expect(await scalar("select ll_report_demo_stock($1,$2,$3,'Delhi','New Delhi') as value", [first.runId, batch.id, report])).toBe(report);
     expect(await scalar("select revision as value from demo_session_signal")).toBe(2);
-    expect((await change(2, "regenerate", second)).run_id).toBe(second.runId);
+    expect(await change(2, "regenerate", second)).toMatchObject({ run_id: second.runId, products: customProducts });
+    expect(second.batches).toHaveLength(2);
+    expect(second.batches.map(batch => batch.authorized_state)).toEqual(["Tamil Nadu", "Delhi"]);
+    expect(second.batches.every(batch => batch.unit_count === 100 && batch.origin_plant === "Custom plant, Chennai")).toBe(true);
     expect(await scalar("select count(*)::int as value from supply_chain_ids where demo_run_id=$1", [first.runId])).toBe(0);
     expect(await scalar("select count(*)::int as value from supply_chain_scans where registry_id=$1", [batch.id])).toBe(0);
     expect(await scalar("select count(*)::int as value from supply_chain_actions where registry_id=$1", [batch.id])).toBe(0);

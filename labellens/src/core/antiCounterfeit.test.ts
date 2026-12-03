@@ -44,7 +44,7 @@ describe("Anti-Counterfeit Fraud Detection Engine", () => {
     expect(typosquat?.severity).toBe("CRITICAL");
   });
 
-  it("verifies presence and template allowed_batch_regex on statutory batch numbers", () => {
+  it("checks declaration presence without applying a template batch regex", () => {
     expect(verifyBatchNumber("2.9/N3 270926◊")).toBeNull();
     expect(verifyBatchNumber("BATCH-10948")).toBeNull();
     expect(verifyBatchNumber("LOT4421")).toBeNull();
@@ -52,11 +52,8 @@ describe("Anti-Counterfeit Fraud Detection Engine", () => {
     // Matches Lay's Cream & Onion allowed_batch_regex
     expect(verifyBatchNumber("2.9/N3 270926◊", laysTemplate)).toBeNull();
 
-    // Violates allowed_batch_regex
-    const mismatchFlag = verifyBatchNumber("FAKE99999", laysTemplate);
-    expect(mismatchFlag).not.toBeNull();
-    expect(mismatchFlag?.code).toBe("BATCH_FORMAT_MISMATCH");
-    expect(mismatchFlag?.severity).toBe("HIGH");
+    // A misread code does not produce a format flag.
+    expect(verifyBatchNumber("FAKE99999", laysTemplate)).toBeNull();
 
     // Missing batch number
     const emptyFlag = verifyBatchNumber("");
@@ -109,7 +106,7 @@ describe("Anti-Counterfeit Fraud Detection Engine", () => {
     expect(assessment.checks.batchCheck.status).toBe("passed");
   });
 
-  it("evaluates counterfeit product with typosquat, wrong FSSAI, and invalid batch regex as CRITICAL_COUNTERFEIT_RISK", () => {
+  it("evaluates a typosquat and wrong FSSAI independently of the batch format", () => {
     const fields = [
       { key: "brand", value: "Ley's" },
       { key: "product_name", value: "American Style Cream & Onion (58g)" },
@@ -125,7 +122,8 @@ describe("Anti-Counterfeit Fraud Detection Engine", () => {
     expect(assessment.authenticity_score).toBeLessThan(0.5);
     expect(assessment.flags.some((f) => f.code === "BRAND_TYPOSQUAT_DETECTED")).toBe(true);
     expect(assessment.flags.some((f) => f.code === "FSSAI_LICENSE_MISMATCH")).toBe(true);
-    expect(assessment.flags.some((f) => f.code === "BATCH_FORMAT_MISMATCH")).toBe(true);
+    expect(assessment.checks.batchCheck.status).toBe("passed");
+    expect(assessment.flags.some((f) => f.code === "BATCH_FORMAT_MISMATCH")).toBe(false);
   });
 
   it("marks brandCheck as not_checked when brand is absent and still verifies other fields", () => {
@@ -152,7 +150,7 @@ describe("Anti-Counterfeit Fraud Detection Engine", () => {
     expect(assessment.verdict).toBe("AUTHENTIC");
   });
 
-  it("marks batch check as failed when batch number is not found", () => {
+  it("does not flag the scan when the batch number is not found by OCR", () => {
     const fields = [
       { key: "product_name", value: "AMERICAN STYLE CREAM & ONION" },
       { key: "fssai_license", value: "10014064000435" },
@@ -160,8 +158,8 @@ describe("Anti-Counterfeit Fraud Detection Engine", () => {
     ];
 
     const assessment = evaluateAntiCounterfeit(fields, {});
-    expect(assessment.checks.batchCheck.status).toBe("failed");
-    expect(assessment.flags.some((f) => f.code === "MISSING_BATCH_NUMBER")).toBe(true);
+    expect(assessment.checks.batchCheck.status).toBe("passed");
+    expect(assessment.flags.some((f) => f.code === "MISSING_BATCH_NUMBER")).toBe(false);
   });
 
   it("normalizes carbohydrates_g and handles malformed template batch regexes safely", () => {

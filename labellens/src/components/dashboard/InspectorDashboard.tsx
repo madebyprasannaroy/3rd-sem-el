@@ -19,6 +19,7 @@ import LiveScanList from "@/components/LiveScanList";
 import OfflineSyncBanner from "@/components/ui/OfflineSyncBanner";
 import RealtimeStatus from "@/components/ui/RealtimeStatus";
 import InspectorCommandCenter from "@/components/inspector/InspectorCommandCenter";
+import LiveFieldComplaints from "@/components/inspector/LiveFieldComplaints";
 import { EMPTY_INSPECTOR } from "@/core/inspector";
 import {
   listOfflineInspections,
@@ -215,6 +216,7 @@ export default function InspectorDashboard({ initialScans, userId, isDemo = fals
       {activeTab === "live-feed" && (
         <div className="space-y-4">
           <OfflineSyncBanner userId={userId} />
+          <LiveFieldComplaints />
 
           {offlineScans.length > 0 && (
             <div className="bg-white rounded-xl border border-amber-200 shadow-sm overflow-hidden">

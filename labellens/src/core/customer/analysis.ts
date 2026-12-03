@@ -2,12 +2,13 @@ import type { AuditRule, LabelEvidence, ManufacturerReference } from "./types";
 import { validLabelDate } from "./inspection";
 import { verifyBarcode, verifyBrandName, verifyGoldenFields, type MasterTemplate } from "@/core/antiCounterfeit";
 import { evidenceFields } from "./inspection";
-import { batchMatchesFormat } from "@/core/manufacturer";
+import { retailPriceAmount } from "@/core/mrp";
 
 export function metrologyAudit(e: LabelEvidence, confirmed: boolean): AuditRule[] {
+  const mrp = retailPriceAmount(e.mrp);
   const rule = (name: string, value: string, valid: boolean, note: string): AuditRule => ({ name, value: value || "Not legible / not captured", status: valid ? "COMPLIANT" : confirmed ? "VIOLATION" : "WARNING", note: valid ? "Declaration detected; check against source label." : note });
   return [
-    rule("MRP inclusive of all taxes", [e.mrp, e.taxes].filter(Boolean).join(" · "), /^(?:₹|Rs\.?|INR)?\s*\d+(?:[,.]\d+)*\s*(?:INR)?$/i.test(e.mrp) && Number(e.mrp.replace(/[^\d.]/g,"")) > 0 && /incl.*all\s+taxes/i.test(e.taxes), "Capture the MRP amount and explicit inclusive-of-all-taxes declaration."),
+    rule("MRP", mrp === null ? "" : `₹${mrp}`, mrp !== null, "No MRP amount was detected."),
     rule("Net quantity / weight", e.netQuantity, /^\d+(?:\.\d+)?\s*(?:g|gm|gms|kg|ml|l|ltr|litre|cm|m|count|pieces?|pcs?|nos?)$/i.test(e.netQuantity) && parseFloat(e.netQuantity) > 0, "Expected a positive quantity in g, kg, ml or L."),
     rule("Manufacture / pack date", e.manufacture, validLabelDate(e.manufacture), "Manufacture or pack date was not readable; inspect the date panel."),
     rule("Best before / use by / expiry", e.expiry, /\d/.test(e.expiry), "A readable date or relative shelf-life statement is needed; date presence does not establish freshness."),
@@ -64,14 +65,12 @@ export function compareReference(e: LabelEvidence, state: string, refs: Manufact
   const flags=[verifyBarcode(e.barcode,template),verifyBrandName(e.brand,template),...verifyGoldenFields(evidenceFields(e),template)].filter(flag=>flag!=null);
   mismatches.push(...flags.map(flag=>`${flag.code}: ${flag.description}`));
   const destinations=ref.dispatch?.registered?ref.dispatch.authorized_states:ref.authorized_states;
-  if (!e.batch || !ref.batch_prefix || !state || !destinations.length) missing.push("Batch prefix or authorized state information is incomplete.");
-  if (e.batch && ref.batch_prefix && !e.batch.toUpperCase().startsWith(ref.batch_prefix.toUpperCase())) mismatches.push("Batch prefix does not match the reference.");
-  if(e.batch&&ref.batch_format&&!batchMatchesFormat(e.batch,ref.batch_format))mismatches.push("Batch number does not match the manufacturer's declared format.");
-  if(e.batch&&ref.dispatch?.registry_active&&!ref.dispatch.registered)mismatches.push("Exact batch number is not in the manufacturer's dispatch registry; a prefix match is insufficient.");
+  if (!state || !destinations.length) missing.push("Authorized state information is incomplete.");
+  if (ref.dispatch?.registry_active && !ref.dispatch.registered) missing.push("Manufacturer dispatch could not be confirmed from the scan.");
   if(ref.dispatch?.registered&&ref.dispatch.status==="RECALLED")mismatches.push("This registered batch is recalled.");
   const today=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Kolkata",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
   if(ref.dispatch?.registered&&ref.dispatch.expiry_date&&ref.dispatch.expiry_date<today)mismatches.push("The registered batch expiry / best-before date has passed.");
-  if(ref.mrp){const actual=e.mrp.replace(/^(?:INR|Rs\.?|₹)\s*/i,"").replace(/\s*INR$/i,"").replaceAll(",","").trim();if(!/^\d+(?:\.\d{1,2})?$/.test(actual))missing.push("A readable MRP is required to compare the official price.");else if(Number(actual)!==Number(ref.mrp))mismatches.push("MRP differs from the manufacturer's official reference.");}
+  if(ref.mrp){const actual=retailPriceAmount(e.mrp);if(actual===null)missing.push("A readable MRP is required to compare the official price.");else if(Number(actual)!==Number(ref.mrp))mismatches.push("MRP differs from the manufacturer's official reference.");}
   if (state && destinations.length && !destinations.includes(state) && (!ref.dispatch?.registry_active||ref.dispatch.registered)) mismatches.push(`Batch reference is not authorized for ${state}.`);
   if (mismatches.length) return { status: "STATE DIVERSION / SUSPECTED FAKE", notes: [...mismatches, "A reference mismatch is an alert, not proof of counterfeiting. Check the original label and contact the manufacturer."] };
   if (missing.length) return { status: "REFERENCE REVIEW REQUIRED", notes: missing };

@@ -113,6 +113,35 @@ export function dispatchMatches(recordId: string, events: Row[], batches: Row[])
   });
 }
 const activeCase = (status: string) => !["RESOLVED", "DISMISSED"].includes(status);
+
+export async function activeFieldComplaints(db: SupabaseClient, state?: string) {
+  const [complaints, cases, events, batches, registry] = await Promise.all([
+    allRows(db, "customer_complaints", state ? [["scan_state", state]] : []),
+    allRows(db, "inspector_cases"), allRows(db, "manufacturer_field_events"),
+    allRows(db, "manufacturer_batches"), allRows(db, "supply_chain_ids", [["is_demo", false]]),
+  ]);
+  const casesById = new Map(cases.map(row => [row.id, row]));
+  const registryById = new Map(registry.map(row => [row.identifier, row]));
+  return complaints.flatMap(c => {
+    const decision = casesById.get(c.id);
+    const caseStatus = decision?.status ?? "UNRESOLVED";
+    if (!activeCase(caseStatus)) return [];
+    const matches = dispatchMatches(c.id, events, batches);
+    const entry = registryById.get(String(c.batch_number ?? "").trim().toUpperCase());
+    const flags = matches.map(match => match.alert_type).filter(flag => !["MATCH", "REVIEW_REQUIRED"].includes(flag));
+    if (entry?.frozen) flags.push("FROZEN / RECALLED");
+    if (entry?.seized) flags.push("SEIZED");
+    if (decision?.confirmed_counterfeit) flags.push("CONFIRMED COUNTERFEIT");
+    return [{
+      id: c.id as string, product: c.product_name as string, batch: c.batch_number ?? "",
+      state: c.scan_state as string, city: c.city as string, category: c.category as string,
+      description: c.description as string, timestamp: c.created_at as string,
+      severity: decision?.confirmed_counterfeit || entry?.frozen || entry?.seized ? "Critical" :
+        flags.length || /tamper|expired|seal|foreign|counterfeit/i.test(c.category) ? "High" : "Medium",
+      status: [...new Set(flags)].join(", ").replaceAll("_", " ") || caseStatus.replaceAll("_", " "),
+    }];
+  }).sort((a,b) => b.timestamp.localeCompare(a.timestamp));
+}
 export function rankComplaintProducts(complaints: Row[]): ComplaintProduct[] {
   const groups = new Map<string, Row[]>();
   for (const c of complaints) { const key = productKey(c.product_name, c.brand); groups.set(key, [...groups.get(key) ?? [], c]); }

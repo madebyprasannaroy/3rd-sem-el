@@ -42,7 +42,7 @@ const DEFAULT_RULES: ComplianceRuleItem[] = [
     effective_from: "2024-01-01",
     severity: "CRITICAL",
     description:
-      "MRP must be declared clearly with prefix 'MRP Rs.' or 'MRP ₹' inclusive of all taxes, with unit sale price where applicable.",
+      "This declaration check accepts a detected maximum retail price amount. Unit sale price is checked separately where applicable.",
     required_fields: ["mrp"],
     last_modified_by: "Govt Inspector ID #409",
   },
